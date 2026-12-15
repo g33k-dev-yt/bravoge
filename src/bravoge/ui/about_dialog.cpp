@@ -1,0 +1,118 @@
+#include "ui/about_dialog.h"
+
+#include "bravoge/ui/theme.h"
+
+#include <QDialogButtonBox>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPixmap>
+#include <QPushButton>
+#include <QVBoxLayout>
+
+namespace bravoge {
+
+AboutDialog::AboutDialog(QWidget *parent) : QDialog(parent) {
+    setWindowTitle(QStringLiteral("About BravoGE"));
+    setModal(true);
+    setMinimumWidth(480);
+    setObjectName(QStringLiteral("aboutDialog"));
+
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(24, 22, 24, 18);
+    layout->setSpacing(0);
+
+    auto *head = new QWidget(this);
+    auto *headLayout = new QHBoxLayout(head);
+    headLayout->setContentsMargins(0, 0, 0, 0);
+    headLayout->setSpacing(14);
+
+    const QString assets = Theme::assetsDirectory();
+    bool haveWordmark = false;
+    if (!assets.isEmpty()) {
+        const QPixmap icon(assets + QStringLiteral("/branding/logo.png"));
+        if (!icon.isNull()) {
+            auto *logo = new QLabel(head);
+            // 256 -> 64 is an exact quarter: pixel art stays crisp.
+            logo->setPixmap(icon.scaled(64, 64, Qt::KeepAspectRatio, Qt::FastTransformation));
+            logo->setAccessibleName(QStringLiteral("BravoGE icon"));
+            logo->setFixedSize(64, 64);
+            logo->setAlignment(Qt::AlignCenter);
+            headLayout->addWidget(logo);
+        }
+    }
+
+    auto *names = new QWidget(head);
+    auto *namesLayout = new QVBoxLayout(names);
+    namesLayout->setContentsMargins(0, 0, 0, 0);
+    namesLayout->setSpacing(4);
+    auto *product = new QLabel(QStringLiteral("BravoGE"), names);
+    product->setProperty("role", "h1");
+    if (!assets.isEmpty()) {
+        const QPixmap word(assets + QStringLiteral("/branding/bravoge_wordmark.png"));
+        if (!word.isNull()) {
+            // The wordmark is 340x72; half size keeps the 3x5 pixel grid even.
+            product->setPixmap(word.scaled(word.width() / 2, word.height() / 2,
+                                           Qt::KeepAspectRatio, Qt::FastTransformation));
+            product->setAccessibleName(QStringLiteral("BravoGE"));
+            product->setToolTip(QStringLiteral("BravoGE"));
+            haveWordmark = true;
+        }
+    }
+    auto *tagline = new QLabel(QStringLiteral("A Moron Bytes Game Studio Product"), names);
+    tagline->setProperty("muted", true);
+    auto *version =
+        new QLabel(QStringLiteral("Version %1").arg(QString::fromLatin1(BRAVOGE_VERSION)),
+                   names);
+    version->setProperty("muted", true);
+    if (haveWordmark) {
+        namesLayout->addWidget(product, 0, Qt::AlignLeft);
+        namesLayout->addSpacing(2);
+    } else {
+        namesLayout->addWidget(product);
+    }
+    namesLayout->addWidget(tagline);
+    namesLayout->addWidget(version);
+    headLayout->addWidget(names);
+    headLayout->addStretch(1);
+
+    layout->addWidget(head);
+    layout->addSpacing(18);
+
+    auto *rule = new QFrame(this);
+    rule->setProperty("role", "hline");
+    rule->setFixedHeight(1);
+    layout->addWidget(rule);
+    layout->addSpacing(16);
+
+    auto *body = new QLabel(
+        QStringLiteral(
+            "<p>A friendly place to make games for the Bravo virtual console:<br>"
+            "projects, EasyScript, pixel art, maps and <b>.brv</b> export.</p>"
+            "<p><b>Stage 1.</b> This version creates, opens and saves projects and lets you "
+            "edit <b>src/main.es</b> with live syntax checks.</p>"
+            "<p>Running the game (preview) and package export are not wired up yet. Preview "
+            "will use the same Bravo runtime that plays exported .brv packages - BravoGE "
+            "will not ship a separate interpreter.</p>"),
+        this);
+    body->setWordWrap(true);
+    body->setTextFormat(Qt::RichText);
+    body->setObjectName(QStringLiteral("aboutBody"));
+    layout->addWidget(body);
+    layout->addSpacing(16);
+
+    auto *footNote = new QLabel(
+        QStringLiteral("Made by Moron Bytes Game Studio\nC++17 / CMake / Qt 6 Widgets"), this);
+    footNote->setProperty("muted", true);
+    footNote->setWordWrap(true);
+    layout->addWidget(footNote);
+
+    layout->addSpacing(18);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
+    buttons->button(QDialogButtonBox::Close)->setText(QStringLiteral("Close"));
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    layout->addWidget(buttons);
+}
+
+} // namespace bravoge

@@ -1,0 +1,33 @@
+# Build output (CMake, Ninja, MSVC, Qt autogen)
+build/
+build-*/
+out/
+cmake-build-*/
+
+# IDE / editor state
+.vs/
+.vscode/
+.idea/
+*.user
+*.user.*
+CMakeUserPresets.json
+
+# Local secrets and environment
+.env
+.env.*
+*.local
+
+# Python
+__pycache__/
+*.pyc
+
+# OS junk
+Thumbs.db
+.DS_Store
+desktop.ini
+
+# Screenshots rendered locally to the repo root (docs/screenshots is kept)
+/screenshots/
+
+# Local release artifacts (uploaded to GitHub Releases, not kept in git)
+releases/
