@@ -10,19 +10,6 @@ namespace bravoge {
 
 namespace {
 
-// Names the Bravo runtime provides (src/bravo_core/game_api.cpp). Keeping the
-// list here means a typo is caught while typing instead of at run time.
-const char *kBuiltins[] = {
-    "clear", "pixel",  "rect",  "outline", "line",  "text",  "camera",
-    "button", "button_pressed", "button_released", "play", "stop_audio",
-    "random", "random_seed", "save_get", "save_set", "log", "sprite",
-    "map_draw", "language",
-};
-
-// Keyword-shaped names that must never be reported as unknown calls.
-const char *kKeywords[] = {"if", "else", "while", "for", "in", "return", "function",
-                           "let", "and", "or", "not", "true", "false", "nil"};
-
 int editDistance(const QString &a, const QString &b) {
     const int n = a.size();
     const int m = b.size();
@@ -61,14 +48,42 @@ bool isIdentChar(QChar c) {
 
 } // namespace
 
+const QStringList &easyScriptKeywords() {
+    // Keyword-shaped names that must never be reported as unknown calls, plus
+    // every word the Bravo lexer turns into its own token.
+    static const QStringList words = {
+        QStringLiteral("if"),       QStringLiteral("else"),   QStringLiteral("while"),
+        QStringLiteral("for"),      QStringLiteral("in"),     QStringLiteral("return"),
+        QStringLiteral("function"), QStringLiteral("let"),    QStringLiteral("and"),
+        QStringLiteral("or"),       QStringLiteral("not"),    QStringLiteral("true"),
+        QStringLiteral("false"),    QStringLiteral("nil"),
+    };
+    return words;
+}
+
+const QStringList &easyScriptBuiltins() {
+    // Names the Bravo runtime provides (src/bravo_core/game_api.cpp). Keeping
+    // the list here means a typo is caught while typing instead of at run time.
+    static const QStringList names = {
+        QStringLiteral("clear"),       QStringLiteral("pixel"),      QStringLiteral("rect"),
+        QStringLiteral("outline"),     QStringLiteral("line"),       QStringLiteral("text"),
+        QStringLiteral("camera"),      QStringLiteral("button"),     QStringLiteral("button_pressed"),
+        QStringLiteral("button_released"), QStringLiteral("play"),   QStringLiteral("stop_audio"),
+        QStringLiteral("random"),      QStringLiteral("random_seed"), QStringLiteral("save_get"),
+        QStringLiteral("save_set"),    QStringLiteral("log"),        QStringLiteral("sprite"),
+        QStringLiteral("map_draw"),    QStringLiteral("language"),
+    };
+    return names;
+}
+
 QVector<Diagnostic> lintEasyScript(const QString &source) {
     QVector<Diagnostic> out;
     const QStringList lines = source.split(QLatin1Char('\n'));
 
     QSet<QString> builtins;
-    for (const char *b : kBuiltins) builtins.insert(QString::fromLatin1(b));
+    for (const QString &b : easyScriptBuiltins()) builtins.insert(b);
     QSet<QString> keywords;
-    for (const char *k : kKeywords) keywords.insert(QString::fromLatin1(k));
+    for (const QString &k : easyScriptKeywords()) keywords.insert(k);
 
     // Pass 1: user functions, so calls to them are not flagged.
     QSet<QString> userFunctions;

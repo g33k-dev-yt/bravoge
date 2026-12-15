@@ -32,6 +32,9 @@ QLabel[role="h2"] { font-size: 17px; font-weight: 600; }
 QLabel[role="kicker"] { color: #B7F34C; font-weight: 600; letter-spacing: 1px; }
 QLabel[role="brand"] { font-size: 15px; font-weight: 700; letter-spacing: 1px; }
 QLabel[role="product"] { color: #A7ADBA; font-size: 11px; }
+QLabel[preview="running"] { color: #B7F34C; font-weight: 600; }
+QLabel[preview="error"] { color: #E57A72; font-weight: 600; }
+QLabel[preview="stale"] { color: #F2B66D; font-weight: 600; }
 
 QPushButton {
     background: #2B3040;

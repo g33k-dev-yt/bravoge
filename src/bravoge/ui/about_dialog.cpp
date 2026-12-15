@@ -89,11 +89,12 @@ AboutDialog::AboutDialog(QWidget *parent) : QDialog(parent) {
         QStringLiteral(
             "<p>A friendly place to make games for the Bravo virtual console:<br>"
             "projects, EasyScript, pixel art, maps and <b>.brv</b> export.</p>"
-            "<p><b>Stage 1.</b> This version creates, opens and saves projects and lets you "
-            "edit <b>src/main.es</b> with live syntax checks.</p>"
-            "<p>Running the game (preview) and package export are not wired up yet. Preview "
-            "will use the same Bravo runtime that plays exported .brv packages - BravoGE "
-            "will not ship a separate interpreter.</p>"),
+            "<p><b>Stage 3.</b> Create, open and save projects; edit <b>src/main.es</b> with "
+            "EasyScript syntax colouring, smart indentation and live checks; then run the game "
+            "(F5) in the real Bravo runtime.</p>"
+            "<p>Preview starts the same Bravo runtime that plays exported .brv packages - "
+            "BravoGE does not ship a separate interpreter. Sprite and palette editors, maps, "
+            "audio, autosave and package export are planned.</p>"),
         this);
     body->setWordWrap(true);
     body->setTextFormat(Qt::RichText);

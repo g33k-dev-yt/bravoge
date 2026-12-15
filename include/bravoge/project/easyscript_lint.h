@@ -1,11 +1,21 @@
 #pragma once
 
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 namespace bravoge {
 
-/// One problem found in a script, ready for the "Bledy i log" panel.
+/// The words EasyScript reserves, matching the Bravo lexer (src/bravo_core/lexer.cpp).
+/// Shared by the live checks and the editor's syntax highlighter so the two
+/// can never disagree about what a keyword is.
+const QStringList &easyScriptKeywords();
+
+/// Function names the Bravo runtime provides (src/bravo_core/game_api.cpp),
+/// in the same order as the runtime's table.
+const QStringList &easyScriptBuiltins();
+
+/// One problem found in a script, ready for the "Errors & Log" panel.
 struct Diagnostic {
     enum Severity { Error, Warning };
 

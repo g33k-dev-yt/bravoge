@@ -2,25 +2,28 @@
 
 ![BravoGE wordmark](assets/branding/bravoge_wordmark.png)
 
-**BravoGE — A Moron Bytes Game Studio Product**
+**BravoGE - A Moron Bytes Game Studio Product**
 
 A desktop project manager and editor for games made for the **Bravo** virtual
 console: C++17, CMake and Qt 6 Widgets, built for Windows first.
 
-This is **beta 1.0.0 — Stage 1**. It creates, opens and saves BravoGE projects
-and lets you edit `src/main.es` with live EasyScript checks. Everything else is
-visible in the interface but clearly marked as planned; nothing pretends to
-work yet.
+This is **version 0.1.0** (Stages 1-3 of the roadmap). It creates, opens and
+saves BravoGE projects, edits `src/main.es` in an EasyScript editor with syntax
+colouring, smart indentation and live checks, and runs the game (F5) in the
+**real Bravo runtime** - the same `bravo.exe` that plays `.brv` packages.
+BravoGE is not an interpreter and does not ship its own EasyScript VM.
+Sprites, maps, audio, autosave and `.brv` export are visible in the interface
+but disabled and labelled as planned; nothing pretends to work yet.
 
 ![BravoGE start screen](docs/screenshots/start.png)
 
-## What works in beta 1.0.0 (Stage 1)
+## What works in 0.1.0
 
-- **Start screen** — New Game, Open Project and Recent Projects (stored with
+- **Start screen** - New Game, Open Project and Recent Projects (stored with
   `QSettings`, invalid entries disappear automatically, no crash on a missing
-  folder). The headline reads *"Run your game anytime."* and a visible note says
-  that preview is planned.
-- **New Game** — asks for a game name and a parent folder, then creates only
+  folder). The headline reads *"Run your game anytime."* and a visible note
+  explains how preview works (F5, `BRAVO_RUNTIME`) and what is still planned.
+- **New Game** - asks for a game name and a parent folder, then creates only
   inside the chosen folder:
 
   ```
@@ -35,24 +38,75 @@ work yet.
 
   If any of those files already exist, nothing is overwritten: the dialog names
   the files that are in the way.
-- **Open Project** — validates the manifest (format id, format version, entry
+- **Open Project** - validates the manifest (format id, format version, entry
   path, palette, paths that try to escape the project folder). On any error the
   currently open project stays open and the error explains what is wrong.
-- **Save** — writes `src/main.es` first, then the manifest and the palette, with
+- **Save** - writes `src/main.es` first, then the manifest and the palette, with
   `QSaveFile` so a crash never leaves a half-written file. Unsaved changes show
   as `*` in the window title; closing or switching projects asks
   **Save / Discard / Cancel**. Cancel aborts the close/switch, and a failed save
   keeps the window open.
-- **Workspace** — top bar with Save, Run, Stop and Export; left tool rail with
-  Code active and Sprites, Map, Audio, Rooms, UI and 3D disabled with `Planned`
-  tooltips; centre code editor with line numbers and a highlighted current line;
-  bottom **Errors & Log** panel with clickable problems and a session log.
+- **EasyScript editor** (Stage 2) - line numbers, a highlighted current line
+  and a `Ln X, Col Y` position label.
+  - **Syntax colouring** follows the Bravo lexer, not a second grammar:
+    keywords are pink demi-bold, literals and numbers warm, built-in functions
+    and the name after `function` lime, strings green, comments muted italic.
+    An unterminated string is marked red with a wavy underline. Calls to your
+    own functions stay plain text, so the colouring never claims a name is
+    built in when Bravo would disagree.
+  - **Indentation**: Enter keeps the current indentation and adds one level
+    (4 spaces) after `{`; if the text after the caret starts with `}`, Enter
+    first moves that brace to its own line. Tab inserts 4 spaces. Typing `}`
+    on a line that only has indentation outdents it one level.
+  - **Ctrl+/** toggles `# ` comments on the selected lines, keeping their
+    indentation.
 - **Live EasyScript checks** (debounced while typing; a conservative checker,
-  not a parser — the Bravo runtime stays the judge): non-ASCII characters,
+  not a parser - the Bravo runtime stays the judge): non-ASCII characters,
   unclosed or extra brackets, unclosed strings, and calls to unknown functions
   with a "Did you mean ...?" suggestion based on the Bravo built-in list.
-- **Branding** — window title, About dialog, `.rc` metadata and the start screen
-  all carry *BravoGE — A Moron Bytes Game Studio Product* by *Moron Bytes Game
+- **Preview in the Bravo runtime** (Stage 3) - **Run** / `F5` and **Stop** /
+  `Shift+F5`, also in the **Run** menu.
+  - **Run** saves unsaved edits first (if saving fails, nothing is run and the
+    old preview is not passed off as the current result), then starts
+    `bravo.exe` on the project's `src/main.es` with the project folder as the
+    working directory. A **visible status label** in the top bar says what is
+    happening: *not started (F5)*, *starting...*, *running*, *stopping...*,
+    *stopped*, *stopped with errors*, *unavailable - see Log*, or *Preview out
+    of date - run again (F5)*.
+  - **How the runtime is found** (first match wins): `BRAVO_RUNTIME`, then
+    `BRAVO_EXE` - an explicit override is authoritative, so a wrong path is
+    reported instead of silently using another copy; next to `BravoGE.exe`
+    (`bravo.exe`, `Bravo.exe`, `runtime/bravo.exe`, `runtime/Bravo.exe`); the
+    standard install folders (`%ProgramFiles%\Bravo\bravo.exe`,
+    `%ProgramW6432%`, `%ProgramFiles(x86)%`,
+    `%LOCALAPPDATA%\Programs\Bravo\bravo.exe`); then `bravo.exe` on `PATH`.
+    When nothing is found the Log lists every place that was tried, and the
+    status label's tooltip repeats it.
+  - **Output capture**: everything Bravo prints on stdout goes to the **Log**
+    tab. Error lines on stderr are understood in the runtime's own formats -
+    `Bravo: <file>:<line>:<col> - <message>` and
+    `Bravo: blad wykonania w <fn>(): <file>:<line>:<col> - <message>` (ASCII
+    hyphen, en dash and em dash are accepted) - and become clickable rows in
+    the **Problems** list next to the live checks; clicking one jumps to that
+    line. Other stderr lines are shown as errors in the Log.
+  - **Out-of-date results**: editing the script after a preview drops the
+    runtime's findings (they described the old text) and marks the preview
+    *out of date* until Run is pressed again.
+  - **Stop** asks the runtime to close and kills it after a second if it does
+    not; closing the project, switching projects or closing BravoGE also stops
+    a running preview.
+  - **Development mode in Bravo**: from Bravo 0.1.0 on, running a script inside
+    a BravoGE project folder makes the runtime pick up the project's palette,
+    sprites, maps and sounds and use a development save slot (`dev.<slug>`),
+    so the preview shows the game as the project describes it. Older Bravo
+    runtimes still run the script with the default palette.
+- **Workspace** - top bar with the preview status, Save, Run, Stop and Export
+  (disabled, *planned* note next to it); left tool rail with Code active and
+  Sprites, Map, Audio, Rooms, UI and 3D disabled with `Planned` tooltips;
+  centre code editor; bottom **Errors & Log** panel with clickable problems and
+  a session log.
+- **Branding** - window title, About dialog, `.rc` metadata and the start screen
+  all carry *BravoGE - A Moron Bytes Game Studio Product* by *Moron Bytes Game
   Studio*. The icon (pixel "B" with the Bravo lime spine and a pink editor
   caret) and the wordmark are generated by `tools/make_branding.py`.
 
@@ -60,18 +114,14 @@ work yet.
 
 ## What is planned (not in this version)
 
-- **Preview (Stage 3)** — Run/Stop will launch the *same* Bravo runtime that
-  plays exported `.brv` packages. BravoGE will not ship its own interpreter, so
-  Run, Stop and Export are disabled here and labelled *planned*.
-- **Export (Stage 4)** — validation and `.brv` packaging.
-- **Sprites and palette editor (Stage 5)** — 256-slot palette view, pixel canvas
+- **Export (Stage 4)** - validation and `.brv` packaging. Export is disabled
+  and labelled *planned*.
+- **Sprites and palette editor (Stage 5)** - 256-slot palette view, pixel canvas
   with pencil, eraser, fill, picker, undo/redo, saving `assets/sprites.png` and
   `assets/sprites.json`.
-- **Map editor, WAV import, autosave (Stage 6)** — 8x8 tile maps, sound slots.
-- **Rooms, UI, 3D** — later; the first version is a 2D console.
-- **Stage 2 (editor)** — EasyScript syntax highlighting, smarter indentation and
-  shortcut polish. Beta 1.0.0 already ships Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Z and
-  Ctrl+Y, line numbers and clickable problems.
+- **Map editor, WAV import, autosave (Stage 6)** - 8x8 tile maps, sound slots,
+  autosave and recovery.
+- **Rooms, UI, 3D** - later; the first version is a 2D console.
 
 The R36S handheld is supported by the Bravo runtime only, never by BravoGE.
 
@@ -111,6 +161,10 @@ build\src\bravoge\BravoGE.exe
 build\src\bravoge\BravoGE.exe path\to\a\project-folder
 ```
 
+To preview with a specific Bravo build (for example the one in
+`Bravo\Source\build\src\bravo_app\bravo.exe`), set `BRAVO_RUNTIME` before
+starting BravoGE.
+
 ## Release package (portable Windows build)
 
 ```bat
@@ -119,33 +173,36 @@ Source\tools\package_windows.bat
 
 It builds in Release mode into `build-release/`, copies the exe and `assets/`
 into `dist/BravoGE/`, runs `windeployqt` so the folder needs no Qt install, and
-zips everything into `releases/BravoGE_Windows_beta_1.0.0.zip`. Pass a tag as
+zips everything into `releases/BravoGE_Windows_0.1.0.zip`. Pass a tag as
 the first argument to name a different zip. `dist/` and `releases/` are not
 committed: the zip is attached to the GitHub release at
 <https://github.com/g33k-dev-yt/bravoge/releases>.
 
 Unzip, keep the folder together and run `BravoGE.exe`. If Windows complains
 about a missing MSVC runtime, run the `vc_redist.x64.exe` included in the
-folder once.
+folder once. The portable folder does not bundle `bravo.exe`: install Bravo
+(0.1.0 or newer for development mode) or set `BRAVO_RUNTIME`.
 
 ## Tests
 
-`ctest --test-dir build --output-on-failure` runs four suites against the same
+`ctest --test-dir build --output-on-failure` runs six suites against the same
 code the app links:
 
 | Suite | What it checks |
 | --- | --- |
 | `test_project` | palette validation and JSON round-trip, name rules and slugging, project creation with no overwrite, manifest validation (bootstrapping, future versions, path escapes), saving, recent-projects pruning and limits |
-| `test_lint` | the starter script is clean, brackets, strings, non-ASCII, unknown calls with suggestions, user functions, comments |
+| `test_lint` | the starter script is clean, brackets, strings, non-ASCII, unknown calls with suggestions, user functions, comments, and that the keyword / built-in lists match the Bravo lexer and API |
 | `test_theme` | the palette constants and that the stylesheet covers each of them |
-| `test_ui` | the real `MainWindow` offscreen: required start-screen wording, disabled planned buttons and tools with tooltips, title line, open project, dirty marker, Save writing the file, lint rows jumping to the line, failed open keeping the project, and the close guard (Cancel / Discard) |
+| `test_preview` | runtime discovery order (overrides, beside the app, install folders, `PATH`), that a bad override does not fall back, and the parser for Bravo's stderr messages (syntax errors, runtime errors with function names, dashes and paths with hyphens) |
+| `test_highlighter` | EasyScript colouring: keywords, literals, built-ins, function names, strings, comments, unterminated strings, user function calls staying plain |
+| `test_ui` | the real `MainWindow` offscreen: start-screen wording, planned tools and Export, the editor's indentation / braces / Tab / Ctrl+/ / cursor label, Run (F5) saving first and showing Bravo's errors in Problems and Log, stdout capture, Stop (Shift+F5), a missing runtime, closing the window stopping the preview, failed open keeping the project, and the close guard. Run and Stop are driven through `tests/fake_bravo.cpp`, a tiny stand-in runtime; one extra test runs against the installed Bravo when there is one and skips otherwise |
 
 The suites run headless (`QT_QPA_PLATFORM=offscreen`); on Windows they read
 system fonts from `C:/Windows/Fonts`.
 
 ### Screenshots without a display
 
-`tools/screenshot.cpp` drives the real widgets offscreen and writes PNGs — the
+`tools/screenshot.cpp` drives the real widgets offscreen and writes PNGs - the
 images in `docs/screenshots/` come from it:
 
 ```bat
@@ -170,18 +227,20 @@ src/bravoge/
     project.cpp           Palette, Project (manifest), ProjectStore (create/open/save)
     template_writer.cpp   starter src/main.es and project README
     recent_projects.cpp   QSettings recent list with pruning
-    easyscript_lint.cpp   live non-parser checks
+    easyscript_lint.cpp   live non-parser checks, shared keyword/built-in lists
+    preview.cpp           Bravo runtime discovery and stderr message parser
   ui/
     theme.cpp             palette colours, fonts, stylesheet, assets lookup
-    main_window.cpp       start screen <-> workspace, guards, commands
+    main_window.cpp       start screen <-> workspace, guards, commands, Run/Stop
     start_screen.cpp      New Game, Open Project, Recent Projects
-    workspace.cpp         top bar, tool rail, CodeEditor, lint wiring
+    workspace.cpp         top bar, tool rail, CodeEditor, preview process, lint wiring
+    easyscript_highlighter.cpp  EasyScript syntax colouring
     log_panel.cpp         Errors & Log tabs
     about_dialog.cpp      About
 include/bravoge/...       public headers
 assets/branding/          logo.png, logo.ico, bravoge_wordmark.png
-tests/                    CTest suites
-tools/                    build_msvc.bat, make_branding.py, screenshot.cpp
+tests/                    CTest suites and fake_bravo.cpp
+tools/                    build_msvc.bat, package_windows.bat, make_branding.py, screenshot.cpp
 docs/screenshots/         images used in this README
 ```
 
@@ -211,9 +270,14 @@ the project folder.
 `assets/palette.json` holds `{ "colors": ["#171A21", ...] }`; a project starts
 with 16 colours and may grow to 256.
 
+The Bravo runtime (0.1.0 and newer) reads the same manifest in development
+mode, so the preview uses the project's palette, `assets/sprites.png` +
+`assets/sprites.json`, `assets/maps/*.json` and `assets/audio/*.wav` without
+exporting a `.brv` first.
+
 ## Branding
 
-- Product line: **BravoGE — A Moron Bytes Game Studio Product**
+- Product line: **BravoGE - A Moron Bytes Game Studio Product**
 - Studio: **Moron Bytes Game Studio**
 - Colours: background `#171A21`, panel `#222631`, raised `#2B3040`, text
   `#F1EBDD`, muted `#A7ADBA`, warm `#F2B66D`, lime `#B7F34C`, pink `#FF5C8D`,
@@ -229,13 +293,13 @@ dialog.
 
 | Stage | Scope | State |
 | --- | --- | --- |
-| 1 | App skeleton, project manager, saving guards, EasyScript editing with live checks | **done — beta 1.0.0** |
-| 2 | EasyScript editor polish: syntax highlighting, smart indentation | next |
-| 3 | Preview in the real Bravo runtime (Run / Stop) | planned |
-| 4 | Validation and `.brv` export | planned |
+| 1 | App skeleton, project manager, saving guards, EasyScript editing with live checks | **done - beta 1.0.0** |
+| 2 | EasyScript editor: syntax colouring, smart indentation, Ctrl+/ comments, cursor position | **done - 0.1.0** |
+| 3 | Preview in the real Bravo runtime (Run / Stop), log capture, clickable runtime errors, out-of-date state | **done - 0.1.0** |
+| 4 | Validation and `.brv` export | next |
 | 5 | Sprite and palette editor | planned |
 | 6 | Map editor, WAV import, autosave and recovery | planned |
 
 ---
 
-BravoGE — A Moron Bytes Game Studio Product · Moron Bytes Game Studio
+BravoGE - A Moron Bytes Game Studio Product - Moron Bytes Game Studio

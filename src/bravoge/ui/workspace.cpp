@@ -1,16 +1,22 @@
 #include "ui/workspace.h"
 
 #include "bravoge/project/easyscript_lint.h"
+#include "bravoge/project/preview.h"
 #include "bravoge/ui/theme.h"
+#include "ui/easyscript_highlighter.h"
 #include "ui/log_panel.h"
 
+#include <QDir>
+#include <QFileInfo>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSplitter>
+#include <QStyle>
 #include <QTextBlock>
 #include <QTimer>
 #include <QToolButton>
@@ -20,10 +26,10 @@ namespace bravoge {
 
 // ----------------------------------------------------------------- code editor
 
-/// A plain text editor with line numbers and a highlighted current line.
-///
-/// Stage 1 keeps it deliberately plain: the EasyScript highlighter is a separate
-/// step and a fake one would hide real problems instead of showing them.
+/// A plain text editor with line numbers, a highlighted current line,
+/// EasyScript syntax colouring and small conveniences: Enter keeps (and grows)
+/// indentation, a closing brace outdents its line, Tab inserts four spaces and
+/// Ctrl+/ toggles a "#" comment.
 class CodeEditor : public QPlainTextEdit {
     Q_OBJECT
 
@@ -35,6 +41,7 @@ public:
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
 
 private slots:
     void updateLineNumberAreaWidth();
@@ -42,7 +49,10 @@ private slots:
     void highlightCurrentLine();
 
 private:
+    void toggleComment();
+
     QWidget *m_numbers = nullptr;
+    EasyScriptHighlighter *m_highlighter = nullptr;
 };
 
 namespace {
@@ -71,6 +81,7 @@ CodeEditor::CodeEditor(QWidget *parent) : QPlainTextEdit(parent) {
     setObjectName(QStringLiteral("codeEditor"));
 
     m_numbers = new LineNumberArea(this);
+    m_highlighter = new EasyScriptHighlighter(document());
 
     connect(this, &QPlainTextEdit::blockCountChanged, this,
             &CodeEditor::updateLineNumberAreaWidth);
@@ -80,6 +91,145 @@ CodeEditor::CodeEditor(QWidget *parent) : QPlainTextEdit(parent) {
 
     updateLineNumberAreaWidth();
     highlightCurrentLine();
+}
+
+namespace {
+const QString kIndentUnit = QStringLiteral("    ");
+
+QString leadingWhitespace(const QString &line) {
+    int i = 0;
+    while (i < line.size() && (line.at(i) == QLatin1Char(' ') || line.at(i) == QLatin1Char('\t')))
+        ++i;
+    return line.left(i);
+}
+} // namespace
+
+void CodeEditor::keyPressEvent(QKeyEvent *event) {
+    // ---- Enter: keep the line's indentation, add one step after "{" and put
+    // a closing "}" that sat after the cursor back on its own, outdented line.
+    if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+        if (event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) {
+            QPlainTextEdit::keyPressEvent(event);
+            return;
+        }
+        QTextCursor cursor = textCursor();
+        const QString line = cursor.block().text();
+        const int col = cursor.positionInBlock();
+        const QString before = line.left(col);
+        const QString after = line.mid(col);
+        const QString base = leadingWhitespace(line);
+        const bool opensBlock = before.trimmed().endsWith(QLatin1Char('{'));
+        const bool closesNext = after.trimmed().startsWith(QLatin1Char('}'));
+        const QString insideIndent = base + (opensBlock ? kIndentUnit : QString());
+
+        if (closesNext) {
+            // Pressing Enter between "{" and "}": the brace keeps the outer
+            // indentation, the cursor lands on the fresh inner line.
+            QString closeIndent = base;
+            if (!opensBlock && base.endsWith(kIndentUnit)) closeIndent.chop(kIndentUnit.size());
+            cursor.beginEditBlock();
+            cursor.insertText(QStringLiteral("\n") + insideIndent + QStringLiteral("\n") + closeIndent);
+            cursor.movePosition(QTextCursor::Up, QTextCursor::MoveAnchor);
+            cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::MoveAnchor);
+            cursor.endEditBlock();
+            setTextCursor(cursor);
+            ensureCursorVisible();
+            return;
+        }
+
+        cursor.beginEditBlock();
+        cursor.insertText(QStringLiteral("\n") + insideIndent);
+        cursor.endEditBlock();
+        setTextCursor(cursor);
+        ensureCursorVisible();
+        return;
+    }
+
+    // ---- Tab: four spaces, the width the tab stop already shows.
+    if (event->key() == Qt::Key_Tab && event->modifiers() == Qt::NoModifier) {
+        textCursor().insertText(kIndentUnit);
+        return;
+    }
+
+    // ---- "}": when the line so far is only indentation, step back one level.
+    if (event->text() == QLatin1String("}") &&
+        !(event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+        QTextCursor cursor = textCursor();
+        const QString lineBefore = cursor.block().text().left(cursor.positionInBlock());
+        if (!cursor.hasSelection() && !lineBefore.isEmpty() && lineBefore.trimmed().isEmpty() &&
+            lineBefore.endsWith(kIndentUnit)) {
+            cursor.beginEditBlock();
+            cursor.setPosition(cursor.position() - kIndentUnit.size(), QTextCursor::KeepAnchor);
+            cursor.removeSelectedText();
+            cursor.insertText(QStringLiteral("}"));
+            cursor.endEditBlock();
+            setTextCursor(cursor);
+            return;
+        }
+    }
+
+    // ---- Ctrl+/: comment or uncomment the current line / selected lines.
+    if (event->key() == Qt::Key_Slash && (event->modifiers() & Qt::ControlModifier) &&
+        !(event->modifiers() & (Qt::AltModifier | Qt::ShiftModifier))) {
+        toggleComment();
+        return;
+    }
+
+    QPlainTextEdit::keyPressEvent(event);
+}
+
+void CodeEditor::toggleComment() {
+    QTextCursor cursor = textCursor();
+    const int selectionStart = cursor.selectionStart();
+    const int selectionEnd = cursor.selectionEnd();
+    QTextBlock first = document()->findBlock(selectionStart);
+    QTextBlock last = document()->findBlock(selectionEnd);
+    if (!first.isValid()) return;
+    if (cursor.hasSelection() && last.isValid() && selectionEnd == last.position() &&
+        last != first) {
+        // The selection ends right before `last` (at the start of its line):
+        // that line is not really selected.
+        last = last.previous();
+    }
+    if (!last.isValid()) last = first;
+
+    // Commenting adds "# " in front of the indentation; uncommenting happens
+    // only when every line in the range is already commented.
+    bool allCommented = true;
+    for (QTextBlock b = first; b.isValid(); b = b.next()) {
+        const QString t = b.text().trimmed();
+        if (!t.isEmpty() && !t.startsWith(QLatin1Char('#'))) allCommented = false;
+        if (b == last) break;
+    }
+
+    cursor.beginEditBlock();
+    for (QTextBlock b = first; b.isValid(); b = b.next()) {
+        const QString text = b.text();
+        const bool blank = text.trimmed().isEmpty();
+        if (!(allCommented && blank)) {
+            const int indent = leadingWhitespace(text).size();
+            QTextCursor edit(b);
+            if (allCommented) {
+                // Remove "# " or "#" right after the indentation.
+                const int hash = text.indexOf(QLatin1Char('#'), indent);
+                if (hash >= 0) {
+                    int count = 1;
+                    if (hash + 1 < text.size() && text.at(hash + 1) == QLatin1Char(' ')) count = 2;
+                    edit.setPosition(b.position() + hash);
+                    edit.setPosition(b.position() + hash + count, QTextCursor::KeepAnchor);
+                    edit.removeSelectedText();
+                }
+            } else {
+                // Comment in place, keeping the line's indentation.
+                edit.setPosition(b.position() + indent);
+                edit.insertText(QStringLiteral("# "));
+            }
+        }
+        if (b == last) break;
+    }
+    cursor.endEditBlock();
+    // Leave the cursor (or selection) on the edited lines.
+    setTextCursor(cursor);
 }
 
 int CodeEditor::lineNumberAreaWidth() const {
@@ -148,7 +298,19 @@ void CodeEditor::paintLineNumbers(QPaintEvent *event) {
 
 // -------------------------------------------------------------------- workspace
 
-Workspace::Workspace(QWidget *parent) : QWidget(parent) { buildUi(); }
+Workspace::Workspace(QWidget *parent) : QWidget(parent) {
+    m_preview = new QProcess(this);
+    buildUi();
+
+    connect(m_preview, &QProcess::started, this, &Workspace::onPreviewStarted);
+    connect(m_preview, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            &Workspace::onPreviewFinished);
+    connect(m_preview, &QProcess::errorOccurred, this, &Workspace::onPreviewError);
+    connect(m_preview, &QProcess::readyReadStandardError, this, &Workspace::onPreviewStderr);
+    connect(m_preview, &QProcess::readyReadStandardOutput, this, &Workspace::onPreviewStdout);
+}
+
+Workspace::~Workspace() { shutdownPreview(); }
 
 void Workspace::buildUi() {
     auto *root = new QVBoxLayout(this);
@@ -177,9 +339,16 @@ void Workspace::buildUi() {
     barLayout->addWidget(titlePart);
     barLayout->addStretch(1);
 
-    // A visible sentence next to the disabled buttons: colour alone never
-    // carries the "not available yet" meaning.
-    auto *plannedNote = new QLabel(QStringLiteral("Preview and export: planned"), bar);
+    // Preview is live (Stage 3): this label says what the Bravo runtime is
+    // doing right now, in words. Export stays disabled and keeps a visible
+    // "planned" note next to it, so state is never carried by colour or a
+    // tooltip alone.
+    m_previewStatus = new QLabel(QStringLiteral("Preview: not started (F5)"), bar);
+    m_previewStatus->setProperty("muted", true);
+    m_previewStatus->setObjectName(QStringLiteral("previewStatus"));
+    barLayout->addWidget(m_previewStatus);
+
+    auto *plannedNote = new QLabel(QStringLiteral("Export: planned"), bar);
     plannedNote->setProperty("muted", true);
     plannedNote->setObjectName(QStringLiteral("plannedNote"));
     barLayout->addWidget(plannedNote);
@@ -196,18 +365,32 @@ void Workspace::buildUi() {
     connect(m_saveButton, &QPushButton::clicked, this, &Workspace::saveRequested);
     barLayout->addWidget(m_saveButton);
 
-    const QString plannedTip =
-        QStringLiteral("Planned - preview will launch the same Bravo runtime that plays "
-                       "exported .brv packages (Stage 3).");
-    for (const QString &label : {QStringLiteral("Run"), QStringLiteral("Stop"),
-                                 QStringLiteral("Export")}) {
-        auto *b = new QPushButton(label, bar);
-        b->setObjectName(label.toLower() + QStringLiteral("Button"));
-        b->setEnabled(false);
-        b->setToolTip(plannedTip);
-        b->setAccessibleDescription(QStringLiteral("Planned feature, not available yet"));
-        barLayout->addWidget(b);
-    }
+    m_runButton = new QPushButton(QStringLiteral("Run"), bar);
+    m_runButton->setObjectName(QStringLiteral("runButton"));
+    m_runButton->setToolTip(
+        QStringLiteral("Save and run the game in the Bravo runtime (F5)"));
+    m_runButton->setAccessibleDescription(
+        QStringLiteral("Runs src/main.es with the Bravo runtime installed on this PC"));
+    m_runButton->setEnabled(false); // no project open yet
+    connect(m_runButton, &QPushButton::clicked, this, &Workspace::runRequested);
+    barLayout->addWidget(m_runButton);
+
+    m_stopButton = new QPushButton(QStringLiteral("Stop"), bar);
+    m_stopButton->setObjectName(QStringLiteral("stopButton"));
+    m_stopButton->setToolTip(QStringLiteral("Stop the running preview (Shift+F5)"));
+    m_stopButton->setAccessibleDescription(
+        QStringLiteral("Closes the Bravo runtime window started by Run"));
+    m_stopButton->setEnabled(false);
+    connect(m_stopButton, &QPushButton::clicked, this, &Workspace::stopRequested);
+    barLayout->addWidget(m_stopButton);
+
+    auto *exportButton = new QPushButton(QStringLiteral("Export"), bar);
+    exportButton->setObjectName(QStringLiteral("exportButton"));
+    exportButton->setEnabled(false);
+    exportButton->setToolTip(
+        QStringLiteral("Planned - validation and .brv export (Stage 4)."));
+    exportButton->setAccessibleDescription(QStringLiteral("Planned feature, not available yet"));
+    barLayout->addWidget(exportButton);
 
     root->addWidget(bar);
 
@@ -274,7 +457,9 @@ void Workspace::buildUi() {
     railLayout->addStretch(1);
 
     auto *stage = new QLabel(
-        QStringLiteral("Stage 1: projects.\nCode editing and saving are live."), rail);
+        QStringLiteral("Stage 3: projects, code editing and preview (F5) are live.\n"
+                       "Sprites, maps, audio and export are planned."),
+        rail);
     stage->setProperty("muted", true);
     stage->setWordWrap(true);
     railLayout->addWidget(stage);
@@ -298,11 +483,16 @@ void Workspace::buildUi() {
     m_fileLabel = new QLabel(QStringLiteral("src/main.es"), fileBar);
     m_fileLabel->setProperty("muted", true);
     m_fileLabel->setObjectName(QStringLiteral("fileLabel"));
+    m_cursorLabel = new QLabel(QStringLiteral("Ln 1, Col 1"), fileBar);
+    m_cursorLabel->setProperty("muted", true);
+    m_cursorLabel->setObjectName(QStringLiteral("cursorPosition"));
     m_lintSummary = new QLabel(QString(), fileBar);
     m_lintSummary->setProperty("muted", true);
     m_lintSummary->setObjectName(QStringLiteral("lintSummary"));
     fileBarLayout->addWidget(m_fileLabel);
     fileBarLayout->addStretch(1);
+    fileBarLayout->addWidget(m_cursorLabel);
+    fileBarLayout->addSpacing(14);
     fileBarLayout->addWidget(m_lintSummary);
     centreLayout->addWidget(fileBar);
 
@@ -313,12 +503,34 @@ void Workspace::buildUi() {
     m_editor->setPlaceholderText(QStringLiteral("This project has no code in src/main.es yet."));
     centreLayout->addWidget(m_editor, 1);
 
+    auto updateCursorLabel = [this] {
+        const QTextCursor cursor = m_editor->textCursor();
+        m_cursorLabel->setText(QStringLiteral("Ln %1, Col %2")
+                                   .arg(cursor.blockNumber() + 1)
+                                   .arg(cursor.positionInBlock() + 1));
+    };
+    connect(m_editor, &QPlainTextEdit::cursorPositionChanged, this, updateCursorLabel);
+    updateCursorLabel();
+
     connect(m_editor, &QPlainTextEdit::textChanged, this, [this] {
         if (!m_project.isOpen()) return;
         if (!m_dirty) {
             m_dirty = true;
             updateSaveButton();
             emit dirtyChanged(true);
+        }
+        // Findings from the Bravo runtime describe the text that ran; once the
+        // text changes they are out of date, so drop them and let the live
+        // checks fill the Problems list again.
+        if (!m_runtimeDiagnostics.isEmpty()) {
+            m_runtimeDiagnostics.clear();
+            refreshProblems();
+        }
+        // The last preview no longer matches the editor: say so until Run is
+        // pressed again.
+        if (m_phase != PreviewPhase::Idle) {
+            m_previewStale = true;
+            updatePreviewStatus();
         }
         // Lint a moment later so typing does not restart the check on every key.
         QTimer::singleShot(250, this, [this] { runLint(); });
@@ -362,22 +574,31 @@ void Workspace::buildUi() {
 }
 
 void Workspace::setProject(const Project &project) {
+    shutdownPreview();
+    resetPreviewState();
     m_project = project;
     updateHeader();
     loadScript();
     m_dirty = false;
     updateSaveButton();
+    updateRunButtons();
+    updatePreviewStatus();
     emit dirtyChanged(false);
 }
 
 void Workspace::clearProject() {
+    shutdownPreview();
+    resetPreviewState();
     m_project = Project();
     m_editor->clear();
+    m_lintDiagnostics.clear();
     m_log->setDiagnostics({});
     m_lintSummary->clear();
     updateHeader();
     m_dirty = false;
     updateSaveButton();
+    updateRunButtons();
+    updatePreviewStatus();
     emit dirtyChanged(false);
 }
 
@@ -424,28 +645,35 @@ void Workspace::markSaved() {
     emit dirtyChanged(false);
 }
 
-void Workspace::runLint() {
-    if (!m_project.isOpen()) {
-        m_log->setDiagnostics({});
-        return;
-    }
-    const QVector<Diagnostic> diags = lintEasyScript(m_editor->toPlainText());
-    m_log->setDiagnostics(diags);
+void Workspace::refreshProblems() {
+    QVector<Diagnostic> all = m_lintDiagnostics;
+    all += m_runtimeDiagnostics;
+    m_log->setDiagnostics(all);
 
     int errors = 0;
-    for (const Diagnostic &d : diags)
+    for (const Diagnostic &d : all)
         if (d.severity == Diagnostic::Error) ++errors;
 
-    if (diags.isEmpty()) {
+    if (all.isEmpty()) {
         m_lintSummary->setText(QStringLiteral("syntax: no issues"));
     } else {
-        const int warnings = diags.size() - errors;
+        const int warnings = all.size() - errors;
         const QString errorText =
             errors == 1 ? QStringLiteral("1 error") : QStringLiteral("%1 errors").arg(errors);
         const QString warningText = warnings == 1 ? QStringLiteral("1 warning")
                                                   : QStringLiteral("%1 warnings").arg(warnings);
         m_lintSummary->setText(QStringLiteral("%1, %2").arg(errorText, warningText));
     }
+}
+
+void Workspace::runLint() {
+    if (!m_project.isOpen()) {
+        m_lintDiagnostics.clear();
+        m_log->setDiagnostics({});
+        return;
+    }
+    m_lintDiagnostics = lintEasyScript(m_editor->toPlainText());
+    refreshProblems();
 }
 
 void Workspace::goToLine(int line) {
@@ -460,6 +688,334 @@ void Workspace::goToLine(int line) {
 }
 
 void Workspace::focusEditor() { m_editor->setFocus(); }
+
+// --------------------------------------------------------------------- preview
+
+bool Workspace::isPreviewRunning() const {
+    return m_preview && m_preview->state() != QProcess::NotRunning;
+}
+
+QString Workspace::previewStatusText() const {
+    return m_previewStatus ? m_previewStatus->text() : QString();
+}
+
+void Workspace::shutdownPreview() {
+    if (!m_preview || m_preview->state() == QProcess::NotRunning) return;
+    m_previewReset = true;
+    m_preview->kill();
+    m_preview->waitForFinished(3000);
+    m_previewReset = false;
+    m_stopRequested = false;
+}
+
+void Workspace::resetPreviewState() {
+    m_stderrBuffer.clear();
+    m_stdoutBuffer.clear();
+    m_runtimeDiagnostics.clear();
+    m_previewSearched.clear();
+    m_previewDetail.clear();
+    m_previewRuntime.clear();
+    m_phase = PreviewPhase::Idle;
+    m_previewStale = false;
+    m_stopRequested = false;
+    m_runtimeErrorSeen = false;
+}
+
+bool Workspace::startPreview() {
+    if (!m_project.isOpen() || isPreviewRunning()) return false;
+
+    const QString scriptPath = QDir(m_project.rootPath).filePath(m_project.entryPath);
+    m_runtimeDiagnostics.clear();
+    m_stderrBuffer.clear();
+    m_stdoutBuffer.clear();
+    m_stopRequested = false;
+    m_runtimeErrorSeen = false;
+    m_previewStale = false;
+    m_previewDetail.clear();
+
+    if (!QFileInfo::exists(scriptPath)) {
+        m_phase = PreviewPhase::Unavailable;
+        m_previewDetail =
+            QStringLiteral("%1 does not exist. Save the project before running it.")
+                .arg(QDir::toNativeSeparators(scriptPath));
+        m_log->addError(QStringLiteral("Preview: ") + m_previewDetail);
+        refreshProblems();
+        updatePreviewStatus();
+        updateRunButtons();
+        emit previewStateChanged();
+        return false;
+    }
+
+    QString searched;
+    const QString runtime = findBravoRuntime(&searched);
+    m_previewSearched = searched;
+    if (runtime.isEmpty()) {
+        m_phase = PreviewPhase::Unavailable;
+        m_previewDetail =
+            QStringLiteral("No Bravo runtime was found. Install Bravo (bravo.exe in "
+                           "%ProgramFiles%\\Bravo) or set BRAVO_RUNTIME to the full path of "
+                           "bravo.exe. Tried: %1")
+                .arg(searched.split(QLatin1Char('\n')).join(QStringLiteral("; ")));
+        m_log->addError(QStringLiteral("Bravo runtime not found. Install Bravo (bravo.exe in "
+                                       "%ProgramFiles%\\Bravo) or set BRAVO_RUNTIME to the full "
+                                       "path of bravo.exe. Tried: %1")
+                            .arg(searched.split(QLatin1Char('\n')).join(QStringLiteral("; "))));
+        refreshProblems();
+        updatePreviewStatus();
+        updateRunButtons();
+        emit previewStateChanged();
+        return false;
+    }
+
+    m_phase = PreviewPhase::Starting;
+    m_previewRuntime = runtime;
+    // The Problems list shows the live checks again until Bravo reports.
+    refreshProblems();
+    m_log->addInfo(QStringLiteral("Preview: starting Bravo runtime (%1) on %2")
+                       .arg(QDir::toNativeSeparators(runtime),
+                            QDir::toNativeSeparators(scriptPath)));
+    m_preview->setWorkingDirectory(m_project.rootPath);
+    m_preview->start(runtime, {scriptPath});
+
+    updatePreviewStatus();
+    updateRunButtons();
+    emit previewStateChanged();
+    return true;
+}
+
+void Workspace::stopPreview() {
+    if (!isPreviewRunning() || m_stopRequested) return;
+    m_stopRequested = true;
+    m_phase = PreviewPhase::Stopping;
+    m_preview->terminate();
+    // A console process or a stuck game may ignore terminate(); make sure Stop
+    // always ends the preview.
+    QTimer::singleShot(1000, this, [this] {
+        if (m_preview && m_preview->state() != QProcess::NotRunning && m_stopRequested)
+            m_preview->kill();
+    });
+    updatePreviewStatus();
+    updateRunButtons();
+    emit previewStateChanged();
+}
+
+void Workspace::updateRunButtons() {
+    const bool open = m_project.isOpen();
+    const bool active = isPreviewRunning();
+    const bool stopping = m_phase == PreviewPhase::Stopping;
+    if (m_runButton) m_runButton->setEnabled(open && !active && !stopping);
+    if (m_stopButton) m_stopButton->setEnabled(open && active && !stopping && !m_stopRequested);
+}
+
+void Workspace::updatePreviewStatus() {
+    if (!m_previewStatus) return;
+
+    QString text;
+    QString look; // "", "running", "error" or "stale" - text always says it too
+    bool muted = true;
+
+    switch (m_phase) {
+    case PreviewPhase::Idle:
+        text = QStringLiteral("Preview: not started (F5)");
+        break;
+    case PreviewPhase::Starting:
+        text = QStringLiteral("Preview: starting...");
+        break;
+    case PreviewPhase::Running:
+        text = QStringLiteral("Preview: running");
+        look = QStringLiteral("running");
+        muted = false;
+        break;
+    case PreviewPhase::Stopping:
+        text = QStringLiteral("Preview: stopping...");
+        break;
+    case PreviewPhase::Stopped:
+        text = QStringLiteral("Preview: stopped");
+        break;
+    case PreviewPhase::StoppedWithErrors:
+        text = QStringLiteral("Preview: stopped with errors");
+        look = QStringLiteral("error");
+        muted = false;
+        break;
+    case PreviewPhase::Unavailable:
+        text = QStringLiteral("Preview: unavailable - see Log");
+        look = QStringLiteral("error");
+        muted = false;
+        break;
+    }
+
+    // After an error (or any finished preview) an edit makes the last result
+    // out of date; say so in words until Run is pressed again.
+    if (m_previewStale && m_project.isOpen() && m_phase != PreviewPhase::Running &&
+        m_phase != PreviewPhase::Starting && m_phase != PreviewPhase::Stopping &&
+        m_phase != PreviewPhase::Idle) {
+        text = QStringLiteral("Preview out of date - run again (F5)");
+        look = QStringLiteral("stale");
+        muted = false;
+    }
+
+    QString tip;
+    if (m_phase == PreviewPhase::Unavailable && !m_previewDetail.isEmpty()) {
+        tip = m_previewDetail;
+    } else if (m_previewStale && look == QLatin1String("stale")) {
+        tip = QStringLiteral("The script changed after the last preview. Run again (F5) to "
+                             "see the current version.");
+    } else if (!m_previewRuntime.isEmpty() &&
+               (m_phase == PreviewPhase::Running || m_phase == PreviewPhase::Starting)) {
+        tip = QStringLiteral("Bravo runtime: %1").arg(QDir::toNativeSeparators(m_previewRuntime));
+    }
+
+    m_previewStatus->setText(text);
+    m_previewStatus->setProperty("muted", muted);
+    m_previewStatus->setProperty("preview", look);
+    m_previewStatus->setToolTip(tip);
+    m_previewStatus->style()->unpolish(m_previewStatus);
+    m_previewStatus->style()->polish(m_previewStatus);
+}
+
+void Workspace::onPreviewStarted() {
+    if (m_previewReset) return;
+    m_phase = PreviewPhase::Running;
+    updatePreviewStatus();
+    updateRunButtons();
+    emit previewStateChanged();
+}
+
+void Workspace::onPreviewFinished(int exitCode, QProcess::ExitStatus status) {
+    if (m_previewReset) return;
+
+    consumeStderr();
+    consumeStdout();
+    // Flush last lines that had no trailing newline before the process exited.
+    if (!m_stderrBuffer.isEmpty()) {
+        const QString rest = QString::fromUtf8(m_stderrBuffer).trimmed();
+        m_stderrBuffer.clear();
+        if (!rest.isEmpty()) handleStderrLine(rest);
+    }
+    if (!m_stdoutBuffer.isEmpty()) {
+        const QString rest = QString::fromUtf8(m_stdoutBuffer).trimmed();
+        m_stdoutBuffer.clear();
+        if (!rest.isEmpty()) handleStdoutLine(rest);
+    }
+
+    const bool stopRequested = m_stopRequested;
+    m_stopRequested = false;
+
+    if (stopRequested) {
+        m_log->addInfo(QStringLiteral("Preview: stopped by user"));
+        m_phase = m_runtimeErrorSeen ? PreviewPhase::StoppedWithErrors : PreviewPhase::Stopped;
+    } else if (status == QProcess::CrashExit) {
+        m_log->addError(QStringLiteral("Preview: the Bravo runtime crashed"));
+        m_phase = PreviewPhase::StoppedWithErrors;
+    } else if (m_runtimeErrorSeen) {
+        // The error rows are already in the Log and the Problems list.
+        m_log->addInfo(QStringLiteral("Preview: stopped with errors"));
+        m_phase = PreviewPhase::StoppedWithErrors;
+    } else if (exitCode != 0) {
+        m_log->addError(
+            QStringLiteral("Preview: the Bravo runtime stopped with exit code %1").arg(exitCode));
+        m_phase = PreviewPhase::StoppedWithErrors;
+    } else {
+        m_log->addInfo(QStringLiteral("Preview: stopped"));
+        m_phase = PreviewPhase::Stopped;
+    }
+
+    updatePreviewStatus();
+    updateRunButtons();
+    emit previewStateChanged();
+}
+
+void Workspace::onPreviewError(QProcess::ProcessError error) {
+    if (m_previewReset) return;
+    // Crashes also end with finished(CrashExit), which reports them; only a
+    // process that never started needs its own message.
+    if (error != QProcess::FailedToStart) return;
+
+    m_stopRequested = false;
+    m_phase = PreviewPhase::Unavailable;
+    m_previewDetail = QStringLiteral("Could not start the Bravo runtime (%1): %2")
+                          .arg(QDir::toNativeSeparators(m_previewRuntime),
+                               m_preview->errorString());
+    m_log->addError(QStringLiteral("Preview: ") + m_previewDetail);
+    updatePreviewStatus();
+    updateRunButtons();
+    emit previewStateChanged();
+}
+
+void Workspace::onPreviewStderr() {
+    if (m_previewReset) return;
+    consumeStderr();
+}
+
+void Workspace::onPreviewStdout() {
+    if (m_previewReset) return;
+    consumeStdout();
+}
+
+void Workspace::consumeStderr() {
+    if (!m_preview) return;
+    m_stderrBuffer += m_preview->readAllStandardError();
+    int newline = -1;
+    while ((newline = m_stderrBuffer.indexOf('\n')) >= 0) {
+        QByteArray raw = m_stderrBuffer.left(newline);
+        m_stderrBuffer.remove(0, newline + 1);
+        if (raw.endsWith('\r')) raw.chop(1);
+        const QString line = QString::fromUtf8(raw).trimmed();
+        if (!line.isEmpty()) handleStderrLine(line);
+    }
+}
+
+void Workspace::consumeStdout() {
+    if (!m_preview) return;
+    m_stdoutBuffer += m_preview->readAllStandardOutput();
+    int newline = -1;
+    while ((newline = m_stdoutBuffer.indexOf('\n')) >= 0) {
+        QByteArray raw = m_stdoutBuffer.left(newline);
+        m_stdoutBuffer.remove(0, newline + 1);
+        if (raw.endsWith('\r')) raw.chop(1);
+        const QString line = QString::fromUtf8(raw).trimmed();
+        if (!line.isEmpty()) handleStdoutLine(line);
+    }
+}
+
+void Workspace::handleStderrLine(const QString &line) {
+    const ParsedRuntimeLine parsed = parseBravoStderrLine(line);
+    m_runtimeErrorSeen = true;
+
+    if (parsed.kind == ParsedRuntimeLine::Located ||
+        parsed.kind == ParsedRuntimeLine::RuntimeError) {
+        const int column = parsed.column > 0 ? parsed.column : 1;
+        Diagnostic d;
+        d.line = parsed.line;
+        d.column = column;
+        d.severity = Diagnostic::Error;
+        if (parsed.kind == ParsedRuntimeLine::RuntimeError && !parsed.functionName.isEmpty())
+            d.message = QStringLiteral("Bravo runtime in %1(): %2")
+                            .arg(parsed.functionName, parsed.message);
+        else
+            d.message = QStringLiteral("Bravo runtime: %1").arg(parsed.message);
+        d.suggestion = line; // full runtime line in the problem's tooltip
+        m_runtimeDiagnostics.append(d);
+
+        // Log the raw problem first (that selects the Log tab), then refresh
+        // the Problems list, which selects the clickable Problems tab.
+        m_log->addError(QStringLiteral("Bravo runtime: %1 (main.es:%2:%3)")
+                            .arg(parsed.message)
+                            .arg(parsed.line)
+                            .arg(column));
+        refreshProblems();
+        updatePreviewStatus();
+        return;
+    }
+
+    // stderr without a source location is still the runtime reporting a problem.
+    m_log->addError(line.startsWith(QStringLiteral("Bravo:"))
+                        ? line
+                        : QStringLiteral("Bravo: %1").arg(line));
+    updatePreviewStatus();
+}
+
+void Workspace::handleStdoutLine(const QString &line) { m_log->addInfo(line); }
 
 } // namespace bravoge
 

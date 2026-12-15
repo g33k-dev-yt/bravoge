@@ -31,11 +31,29 @@ endfunction()
 bravoge_add_test(test_project)
 bravoge_add_test(test_lint)
 bravoge_add_test(test_theme)
+# Runtime discovery and the parser for Bravo's stderr messages.
+bravoge_add_test(test_preview)
+
+# The syntax highlighter lives in the UI library (QSyntaxHighlighter is QtGui),
+# so it links bravoge_ui like test_ui does.
+add_executable(test_highlighter test_highlighter.cpp)
+target_link_libraries(test_highlighter PRIVATE bravoge_ui Qt6::Test Qt6::Widgets)
+add_test(NAME test_highlighter COMMAND test_highlighter)
+set_tests_properties(test_highlighter PROPERTIES
+    ENVIRONMENT "${_bravoge_test_env}"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_qt_bin_dir}"
+)
+
+# A tiny stand-in for the Bravo runtime (bravo.exe), used only by test_ui to
+# drive Run and Stop without opening a real game window.
+add_executable(fake_bravo fake_bravo.cpp)
 
 # Drives the real MainWindow offscreen: start screen wording, disabled planned
-# buttons, dirty tracking, saving and the unsaved-changes guard.
+# buttons, dirty tracking, saving, the unsaved-changes guard and preview.
 add_executable(test_ui test_ui.cpp)
 target_link_libraries(test_ui PRIVATE bravoge_ui Qt6::Test Qt6::Widgets)
+add_dependencies(test_ui fake_bravo)
+target_compile_definitions(test_ui PRIVATE FAKE_BRAVO_PATH="$<TARGET_FILE:fake_bravo>")
 add_test(NAME test_ui COMMAND test_ui)
 set_tests_properties(test_ui PROPERTIES
     ENVIRONMENT "${_bravoge_test_env}"

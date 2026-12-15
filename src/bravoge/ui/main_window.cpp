@@ -27,7 +27,8 @@ namespace bravoge {
 namespace {
 // Exact product line required by the brief; \u2014 is the em dash.
 const char *kBaseTitle = "BravoGE \u2014 A Moron Bytes Game Studio Product";
-const char *kVersionNote = "Version %1 - Stage 1: projects and saving. Preview is planned.";
+const char *kVersionNote =
+    "Version %1 - Stage 3: projects, EasyScript editing and preview in the Bravo runtime.";
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
@@ -73,6 +74,17 @@ void MainWindow::buildActions() {
     m_closeAction->setStatusTip(QStringLiteral("Return to the start screen"));
     connect(m_closeAction, &QAction::triggered, this, &MainWindow::closeProject);
 
+    m_runAction = new QAction(QStringLiteral("&Run Preview"), this);
+    m_runAction->setShortcut(QKeySequence(Qt::Key_F5));
+    m_runAction->setStatusTip(
+        QStringLiteral("Save and run src/main.es in the Bravo runtime (F5)"));
+    connect(m_runAction, &QAction::triggered, this, &MainWindow::runPreview);
+
+    m_stopAction = new QAction(QStringLiteral("&Stop Preview"), this);
+    m_stopAction->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F5));
+    m_stopAction->setStatusTip(QStringLiteral("Stop the running preview (Shift+F5)"));
+    connect(m_stopAction, &QAction::triggered, this, &MainWindow::stopPreview);
+
     auto *quitAction = new QAction(QStringLiteral("E&xit"), this);
     quitAction->setShortcut(QKeySequence::Quit);
     connect(quitAction, &QAction::triggered, this, &QWidget::close);
@@ -88,6 +100,10 @@ void MainWindow::buildActions() {
     projectMenu->addAction(m_closeAction);
     projectMenu->addSeparator();
     projectMenu->addAction(quitAction);
+
+    auto *runMenu = menuBar()->addMenu(QStringLiteral("&Run"));
+    runMenu->addAction(m_runAction);
+    runMenu->addAction(m_stopAction);
 
     auto *helpMenu = menuBar()->addMenu(QStringLiteral("&Help"));
     helpMenu->addAction(aboutAction);
@@ -108,6 +124,9 @@ void MainWindow::buildLayout() {
     connect(m_start, &StartScreen::recentProjectRequested, this, &MainWindow::openProjectAt);
 
     connect(m_workspace, &Workspace::saveRequested, this, [this] { saveProject(); });
+    connect(m_workspace, &Workspace::runRequested, this, &MainWindow::runPreview);
+    connect(m_workspace, &Workspace::stopRequested, this, &MainWindow::stopPreview);
+    connect(m_workspace, &Workspace::previewStateChanged, this, &MainWindow::updateProjectState);
     connect(m_workspace, &Workspace::dirtyChanged, this, [this](bool dirty) {
         m_dirty = dirty;
         refreshTitle();
@@ -130,8 +149,11 @@ void MainWindow::refreshTitle() {
 
 void MainWindow::updateProjectState() {
     const bool open = m_project.isOpen();
+    const bool previewing = m_workspace && m_workspace->isPreviewRunning();
     m_saveAction->setEnabled(open && m_dirty);
     m_closeAction->setEnabled(open);
+    m_runAction->setEnabled(open && !previewing);
+    m_stopAction->setEnabled(open && previewing);
     if (open) {
         m_statusLabel->setText(QStringLiteral("%1  |  %2")
                                    .arg(m_project.rootPath,
@@ -316,6 +338,22 @@ void MainWindow::closeProject() {
     log(QStringLiteral("Closed the project"));
 }
 
+void MainWindow::runPreview() {
+    if (!m_project.isOpen() || m_workspace->isPreviewRunning()) return;
+    // Preview runs the file on disk, so unsaved edits are written first. If the
+    // save fails, nothing is run: the old preview result is not passed off as
+    // the result of the current text.
+    if (m_dirty && !saveProject()) return;
+    m_workspace->startPreview();
+    updateProjectState();
+}
+
+void MainWindow::stopPreview() {
+    if (!m_workspace) return;
+    m_workspace->stopPreview();
+    updateProjectState();
+}
+
 void MainWindow::showAbout() {
     AboutDialog dialog(this);
     dialog.exec();
@@ -326,6 +364,8 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         event->ignore();
         return;
     }
+    // Closing the editor must not leave the Bravo runtime window behind.
+    if (m_workspace) m_workspace->shutdownPreview();
     event->accept();
 }
 

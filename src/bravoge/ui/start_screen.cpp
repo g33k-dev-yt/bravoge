@@ -75,7 +75,7 @@ void StartScreen::buildUi() {
 
     // ---------------------------------------------------------------- hero
     // The headline is the required phrase; the paragraph below it says plainly
-    // that preview is planned, not hidden behind a disabled button alone.
+    // how preview works and what is still planned, not hidden behind a tooltip.
     auto *headline = new QLabel(QStringLiteral("Run your game anytime."), column);
     headline->setProperty("role", "h1");
     box->addWidget(headline);
@@ -91,14 +91,15 @@ void StartScreen::buildUi() {
     box->addWidget(lead);
     box->addSpacing(12);
 
-    auto *planned = new QLabel(
-        QStringLiteral("Preview is planned. BravoGE will run your game with the same Bravo "
-                       "runtime that plays .brv packages - it is not wired up yet, so Run, "
-                       "Stop and Export are disabled for now."),
+    auto *note = new QLabel(
+        QStringLiteral("Preview is live: press F5 and BravoGE runs your game with the same "
+                       "Bravo runtime that plays .brv packages. It finds bravo.exe next to "
+                       "BravoGE, in C:\\Program Files\\Bravo or on PATH; set BRAVO_RUNTIME to "
+                       "use another copy. Export, sprites, maps and audio are planned."),
         column);
-    planned->setProperty("role", "note");
-    planned->setWordWrap(true);
-    box->addWidget(planned);
+    note->setProperty("role", "note");
+    note->setWordWrap(true);
+    box->addWidget(note);
     box->addSpacing(24);
 
     // ---------------------------------------------------------------- actions
@@ -202,8 +203,9 @@ void StartScreen::buildUi() {
     box->addSpacing(12);
 
     auto *footer = new QLabel(
-        QStringLiteral("Stage 1: create, open and save projects; edit src/main.es with live "
-                       "syntax checks. Sprites, maps, audio, preview and .brv export are planned."),
+        QStringLiteral("Stage 3: create, open and save projects; edit src/main.es with EasyScript "
+                       "colouring, smart indentation and live checks; run the game (F5) in the "
+                       "real Bravo runtime. Sprites, maps, audio and .brv export are planned."),
         column);
     footer->setProperty("muted", true);
     footer->setWordWrap(true);

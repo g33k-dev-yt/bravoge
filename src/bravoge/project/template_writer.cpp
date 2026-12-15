@@ -13,7 +13,7 @@ namespace {
 // `update(dt)` and `draw()`, colours as indices 0..15. It stays ASCII-only
 // because the Bravo lexer treats non-ASCII bytes as an error.
 const char *kStarterScript =
-    "# Bravo - starter game. BravoGE cannot run it yet; preview is planned.\n"
+    "# Bravo - starter game. Press F5 in BravoGE to run it in the Bravo runtime.\n"
     "\n"
     "let player_x = 72\n"
     "let player_y = 52\n"

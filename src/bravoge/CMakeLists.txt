@@ -8,6 +8,7 @@ add_library(bravoge_core STATIC
     project/recent_projects.cpp
     project/template_writer.cpp
     project/easyscript_lint.cpp
+    project/preview.cpp
     ui/theme.cpp
 )
 
@@ -18,9 +19,9 @@ target_include_directories(bravoge_core PUBLIC
 
 target_link_libraries(bravoge_core PUBLIC Qt6::Core Qt6::Gui Qt6::Widgets)
 
-# Beta 1.0.0 is the Stage 1 release: projects, saving and the EasyScript
-# editor's live checks. The -beta suffix is part of the product version.
-set(BRAVOGE_VERSION_LABEL "${PROJECT_VERSION}-beta")
+# Version 0.1.0: projects and saving (Stage 1), the EasyScript editor
+# (Stage 2) and live preview in the real Bravo runtime (Stage 3).
+set(BRAVOGE_VERSION_LABEL "${PROJECT_VERSION}")
 
 target_compile_definitions(bravoge_core PUBLIC
     BRAVOGE_VERSION="${BRAVOGE_VERSION_LABEL}"
@@ -34,6 +35,7 @@ add_library(bravoge_ui STATIC
     ui/main_window.cpp
     ui/start_screen.cpp
     ui/workspace.cpp
+    ui/easyscript_highlighter.cpp
     ui/about_dialog.cpp
     ui/log_panel.cpp
 )

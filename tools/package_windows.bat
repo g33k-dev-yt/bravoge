@@ -4,12 +4,12 @@ rem zips a portable folder into releases\.
 rem
 rem Needs: MSVC (vcvars64.bat), CMake, Ninja, Qt 6 (QT_DIR) and Python 3 (for
 rem the zip step). Run from the folder that contains the Source folder, or pass
-rem the output version as the first argument (default: beta_1.0.0).
+rem the output version as the first argument (default: 0.1.0).
 setlocal
 
 set "ROOT=%~dp0.."
 set "TAG=%~1"
-if not defined TAG set "TAG=beta_1.0.0"
+if not defined TAG set "TAG=0.1.0"
 
 set "VCVARS="
 for %%V in ("C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
