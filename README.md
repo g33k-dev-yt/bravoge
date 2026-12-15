@@ -111,6 +111,23 @@ build\src\bravoge\BravoGE.exe
 build\src\bravoge\BravoGE.exe path\to\a\project-folder
 ```
 
+## Release package (portable Windows build)
+
+```bat
+Source\tools\package_windows.bat
+```
+
+It builds in Release mode into `build-release/`, copies the exe and `assets/`
+into `dist/BravoGE/`, runs `windeployqt` so the folder needs no Qt install, and
+zips everything into `releases/BravoGE_Windows_beta_1.0.0.zip`. Pass a tag as
+the first argument to name a different zip. `dist/` and `releases/` are not
+committed: the zip is attached to the GitHub release at
+<https://github.com/g33k-dev-yt/bravoge/releases>.
+
+Unzip, keep the folder together and run `BravoGE.exe`. If Windows complains
+about a missing MSVC runtime, run the `vc_redist.x64.exe` included in the
+folder once.
+
 ## Tests
 
 `ctest --test-dir build --output-on-failure` runs four suites against the same

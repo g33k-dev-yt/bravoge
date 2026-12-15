@@ -31,3 +31,4 @@ desktop.ini
 
 # Local release artifacts (uploaded to GitHub Releases, not kept in git)
 releases/
+dist/
