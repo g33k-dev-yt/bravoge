@@ -1,10 +1,12 @@
 @echo off
-rem Builds BravoGE in Release mode, deploys the Qt runtime next to the exe and
-rem zips a portable folder into releases\.
+rem Builds BravoGE in Release mode, deploys the Qt runtime next to the exe,
+rem zips a portable folder into releases\ and, when NSIS is installed, builds
+rem the Windows installer releases\BravoGE_Setup_<version>.exe as well.
 rem
 rem Needs: MSVC (vcvars64.bat), CMake, Ninja, Qt 6 (QT_DIR) and Python 3 (for
-rem the zip step). Run from the folder that contains the Source folder, or pass
-rem the output version as the first argument (default: 0.1.0).
+rem the zip step). NSIS at "%ProgramFiles(x86)%\NSIS\makensis.exe" is optional.
+rem Run from the folder that contains the Source folder, or pass the output
+rem version as the first argument (default: 0.2.0).
 setlocal
 
 set "ROOT=%~dp0.."
@@ -54,4 +56,20 @@ if errorlevel 1 exit /b 1
 echo.
 echo Portable build: %ROOT%\dist\BravoGE\BravoGE.exe
 echo Zip: %ROOT%\releases\BravoGE_Windows_%TAG%.zip
+
+set "MAKENSIS=%ProgramFiles(x86)%\NSIS\makensis.exe"
+if not exist "%MAKENSIS%" set "MAKENSIS=%ProgramFiles%\NSIS\makensis.exe"
+if exist "%MAKENSIS%" (
+    pushd "%ROOT%\tools"
+    "%MAKENSIS%" /DBRAVOGE_VERSION=%TAG% bravoge.nsi >nul
+    if errorlevel 1 (
+        popd
+        echo Installer build failed - see bravoge.nsi
+        exit /b 1
+    )
+    popd
+    echo Installer: %ROOT%\releases\BravoGE_Setup_%TAG%.exe
+) else (
+    echo Installer skipped: NSIS not found at "%ProgramFiles(x86)%\NSIS\makensis.exe"
+)
 endlocal

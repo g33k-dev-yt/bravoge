@@ -14,10 +14,15 @@ Windows, C++17, CMake and Qt 6 Widgets.
 
 | Platform | File | Notes |
 | --- | --- | --- |
-| Windows x64 | `BravoGE_Windows_0.2.0.zip` | Portable folder - unzip, keep it together, run `BravoGE.exe`. Qt is bundled; no Qt install needed. |
+| Windows x64 | `BravoGE_Setup_0.2.0.exe` | **Recommended.** Installs BravoGE with its bundled Qt libraries into `%LOCALAPPDATA%\Programs\BravoGE` (no admin prompt), adds Start Menu and optional desktop shortcuts and an uninstaller. Your project folders and settings are kept on upgrade and uninstall. |
+| Windows x64 | `BravoGE_Windows_0.2.0.zip` | Portable folder - unzip the **whole** folder, keep it together, run `BravoGE.exe`. Qt is bundled; no Qt install needed. |
 
-The zip includes `vc_redist.x64.exe` for machines that do not have the MSVC
-runtime yet; run it once if Windows asks for it. It does **not** bundle
+Do not run `BravoGE.exe` straight from the ZIP window or copy the exe by
+itself: it needs the Qt DLLs that sit next to it and Windows then reports
+*Qt6Widgets.dll was not found*. Use the installer, or unzip the whole folder.
+
+The packages include `vc_redist.x64.exe` for machines that do not have the
+MSVC runtime yet; run it once if Windows asks for it. They do **not** bundle
 `bravo.exe`: install Bravo 0.1.0 or newer (or set `BRAVO_RUNTIME` to the full
 path of a `bravo.exe`).
 

@@ -310,7 +310,7 @@ To preview with a specific Bravo build (for example the one in
 `Bravo\Source\build\src\bravo_app\bravo.exe`), set `BRAVO_RUNTIME` before
 starting BravoGE.
 
-## Release package (portable Windows build)
+## Release packages (Windows installer and portable build)
 
 ```bat
 Source\tools\package_windows.bat
@@ -318,15 +318,30 @@ Source\tools\package_windows.bat
 
 It builds in Release mode into `build-release/`, copies the exe and `assets/`
 into `dist/BravoGE/`, runs `windeployqt` so the folder needs no Qt install, and
-zips everything into `releases/BravoGE_Windows_0.2.0.zip`. Pass a tag as
-the first argument to name a different zip. `dist/` and `releases/` are not
-committed: the zip is attached to the GitHub release at
-<https://github.com/g33k-dev-yt/bravoge/releases>.
+zips everything into `releases/BravoGE_Windows_0.2.0.zip`. When NSIS is
+installed (`%ProgramFiles(x86)%\NSIS\makensis.exe`) the same run also builds the
+Windows installer `releases/BravoGE_Setup_0.2.0.exe` from `tools/bravoge.nsi`.
+Pass a tag as the first argument to name packages for a different version.
+`dist/` and `releases/` are not committed: both files are attached to the
+GitHub release at <https://github.com/g33k-dev-yt/bravoge/releases>.
 
-Unzip, keep the folder together and run `BravoGE.exe`. If Windows complains
-about a missing MSVC runtime, run the `vc_redist.x64.exe` included in the
-folder once. The portable folder does not bundle `bravo.exe`: install Bravo
-(0.1.0 or newer for development mode) or set `BRAVO_RUNTIME`.
+- **Installer (recommended)**: run `BravoGE_Setup_0.2.0.exe`. It installs
+  BravoGE with its Qt libraries into `%LOCALAPPDATA%\Programs\BravoGE` (no
+  administrator prompt), adds a Start Menu shortcut and an optional desktop
+  shortcut, and registers an uninstaller in *Apps & features*. Upgrading
+  replaces only the program files; projects, recent-project settings and
+  recovery copies are never stored in the program folder and are left alone.
+  Uninstalling removes the program folder, shortcuts and installer registry
+  entries, but keeps your project folders and settings. The installer never
+  runs `BravoGE.exe` from a half-copied folder, so the *Qt6Widgets.dll was not
+  found* error cannot happen with it.
+- **Portable build**: unzip the **whole** folder, keep every file together and
+  run `BravoGE.exe` from inside it. Running `BravoGE.exe` directly from the ZIP
+  window, or copying only the exe somewhere else, fails with *Qt6Widgets.dll
+  was not found* because the Qt libraries sit next to the exe.
+- If Windows complains about a missing MSVC runtime, run the bundled
+  `vc_redist.x64.exe` once. Neither package bundles `bravo.exe`: install Bravo
+  (0.1.0 or newer for development mode) or set `BRAVO_RUNTIME`.
 
 ## Tests
 
