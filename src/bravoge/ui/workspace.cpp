@@ -7,17 +7,26 @@
 #include "bravoge/ui/theme.h"
 #include "ui/audio_panel.h"
 #include "ui/easyscript_highlighter.h"
+#include "ui/inspector_panel.h"
 #include "ui/log_panel.h"
 #include "ui/map_editor.h"
+#include "ui/pixel_icons.h"
+#include "ui/project_panel.h"
+#include "ui/scene_view.h"
 #include "ui/sprite_editor.h"
 
 #include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -325,6 +334,9 @@ Workspace::Workspace(QWidget *parent) : QWidget(parent) {
     connect(m_mapEditor, &MapEditor::dirtyChanged, this, [this](bool) { refreshDirty(); });
     connect(m_spriteEditor, &SpriteEditor::documentChanged, this, [this] {
         m_mapEditor->syncSprites(m_spriteEditor->document(), m_spriteEditor->palette());
+        // The Scene view, the object thumbnails and the Inspector's sprite
+        // list follow sprite and palette edits at once.
+        syncSceneSprites();
     });
     connect(m_spriteEditor, &SpriteEditor::saveRequested, this, &Workspace::saveRequested);
     connect(m_mapEditor, &MapEditor::saveRequested, this, &Workspace::saveRequested);
@@ -384,49 +396,52 @@ void Workspace::buildUi() {
         QStringLiteral("No .brv package has been built for this project yet."));
     barLayout->addWidget(m_exportStatus);
 
-    m_saveButton = new QPushButton(QStringLiteral("Save"), bar);
+    auto makeBarButton = [bar, barLayout](const QString &text, const QString &name, PixelIcon icon,
+                                          const QString &tip, const QString &description) {
+        auto *b = new QPushButton(text, bar);
+        b->setObjectName(name);
+        b->setIcon(pixelIcon(icon));
+        b->setIconSize(QSize(18, 18));
+        b->setToolTip(tip);
+        b->setAccessibleDescription(description);
+        barLayout->addWidget(b);
+        return b;
+    };
+
+    m_saveButton = makeBarButton(
+        QStringLiteral("Save"), QStringLiteral("saveButton"), PixelIcon::Save,
+        QStringLiteral("Save the script, scene, scripts, sprites, maps and the project (Ctrl+S)"),
+        QStringLiteral("Writes src/main.es, objects.json, scripts/*.es, assets/palette.json, "
+                       "assets/sprites.png, assets/sprites.json, assets/maps/*.json and "
+                       "bravo.project.json"));
     m_saveButton->setProperty("role", "primary");
-    m_saveButton->setObjectName(QStringLiteral("saveButton"));
     // Ctrl+S belongs to the window-wide QAction; putting the same shortcut on
     // the button too would make Qt treat it as an ambiguous shortcut.
-    m_saveButton->setToolTip(
-        QStringLiteral("Save the script, sprites, maps and the project (Ctrl+S)"));
-    m_saveButton->setAccessibleDescription(
-        QStringLiteral("Writes src/main.es, assets/palette.json, assets/sprites.png, "
-                       "assets/sprites.json, assets/maps/*.json and bravo.project.json"));
     m_saveButton->setEnabled(false); // nothing to save until the user edits
     connect(m_saveButton, &QPushButton::clicked, this, &Workspace::saveRequested);
-    barLayout->addWidget(m_saveButton);
 
-    m_runButton = new QPushButton(QStringLiteral("Run"), bar);
-    m_runButton->setObjectName(QStringLiteral("runButton"));
-    m_runButton->setToolTip(
-        QStringLiteral("Save and run the game in the Bravo runtime (F5)"));
-    m_runButton->setAccessibleDescription(
+    m_runButton = makeBarButton(
+        QStringLiteral("Run"), QStringLiteral("runButton"), PixelIcon::Play,
+        QStringLiteral("Save and run the game in the Bravo runtime (F5)"),
         QStringLiteral("Runs src/main.es with the Bravo runtime installed on this PC"));
+    m_runButton->setProperty("role", "play");
     m_runButton->setEnabled(false); // no project open yet
     connect(m_runButton, &QPushButton::clicked, this, &Workspace::runRequested);
-    barLayout->addWidget(m_runButton);
 
-    m_stopButton = new QPushButton(QStringLiteral("Stop"), bar);
-    m_stopButton->setObjectName(QStringLiteral("stopButton"));
-    m_stopButton->setToolTip(QStringLiteral("Stop the running preview (Shift+F5)"));
-    m_stopButton->setAccessibleDescription(
+    m_stopButton = makeBarButton(
+        QStringLiteral("Stop"), QStringLiteral("stopButton"), PixelIcon::Stop,
+        QStringLiteral("Stop the running preview (Shift+F5)"),
         QStringLiteral("Closes the Bravo runtime window started by Run"));
     m_stopButton->setEnabled(false);
     connect(m_stopButton, &QPushButton::clicked, this, &Workspace::stopRequested);
-    barLayout->addWidget(m_stopButton);
 
-    m_exportButton = new QPushButton(QStringLiteral("Export"), bar);
-    m_exportButton->setObjectName(QStringLiteral("exportButton"));
-    m_exportButton->setEnabled(false); // no project open yet
-    m_exportButton->setToolTip(
-        QStringLiteral("Check the project and build the .brv package (Ctrl+E)"));
-    m_exportButton->setAccessibleDescription(
+    m_exportButton = makeBarButton(
+        QStringLiteral("Export"), QStringLiteral("exportButton"), PixelIcon::Export,
+        QStringLiteral("Check the project and build the .brv package (Ctrl+E)"),
         QStringLiteral("Validates the script, assets and limits, then writes the .brv game "
                        "package into the project's exports folder"));
+    m_exportButton->setEnabled(false); // no project open yet
     connect(m_exportButton, &QPushButton::clicked, this, &Workspace::exportRequested);
-    barLayout->addWidget(m_exportButton);
 
     root->addWidget(bar);
 
@@ -436,29 +451,25 @@ void Workspace::buildUi() {
     bodyLayout->setContentsMargins(0, 0, 0, 0);
     bodyLayout->setSpacing(0);
 
+    // Icon tool rail on the far left, like a pixel game maker's tool column.
     auto *rail = new QFrame(body);
     rail->setProperty("role", "rail");
-    rail->setFixedWidth(178);
+    rail->setFixedWidth(76);
     auto *railLayout = new QVBoxLayout(rail);
-    railLayout->setContentsMargins(10, 14, 10, 14);
+    railLayout->setContentsMargins(5, 10, 5, 10);
     railLayout->setSpacing(4);
 
-    auto *railTitle = new QLabel(QStringLiteral("TOOLS"), rail);
-    railTitle->setProperty("muted", true);
-    railLayout->addWidget(railTitle);
-    railLayout->addSpacing(6);
-
-    // Every tool is a checkable button that stays selected; clicking the active
-    // one again does not uncheck it. Only the tools on this rail switch pages.
-    auto makeTool = [rail, railLayout](const QString &text, const QString &name,
+    auto makeTool = [rail, railLayout](const QString &text, const QString &name, PixelIcon icon,
                                        const QString &tip, const QString &description) {
         auto *b = new QToolButton(rail);
         b->setObjectName(name);
         b->setText(text);
+        b->setIcon(pixelIcon(icon));
+        b->setIconSize(QSize(24, 24));
+        b->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
         b->setProperty("role", "tool");
         b->setCheckable(true);
         b->setAutoExclusive(true);
-        b->setToolButtonStyle(Qt::ToolButtonTextOnly);
         b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         b->setToolTip(tip);
         b->setAccessibleName(text);
@@ -466,71 +477,99 @@ void Workspace::buildUi() {
         railLayout->addWidget(b);
         return b;
     };
-    m_codeTool = makeTool(QStringLiteral("Code"), QStringLiteral("codeTool"),
-                          QStringLiteral("EasyScript editor: src/main.es"),
-                          QStringLiteral("Edit the game script and read live checks and runtime errors"));
-    m_codeTool->setChecked(true);
+    m_sceneTool = makeTool(
+        QStringLiteral("Scene"), QStringLiteral("sceneTool"), PixelIcon::Scene,
+        QStringLiteral("Scene view: objects on the 160x120 screen at 4x (640x480), "
+                       "objects.json + scripts/*.es"),
+        QStringLiteral("Place objects on the game screen and drag scripts onto them; BravoGE "
+                       "generates src/main.es from the scene"));
+    m_sceneTool->setChecked(true);
+    connect(m_sceneTool, &QToolButton::clicked, this, [this] { selectTool(Tool::Scene); });
+    m_codeTool = makeTool(
+        QStringLiteral("Code"), QStringLiteral("codeTool"), PixelIcon::Code,
+        QStringLiteral("EasyScript editor: src/main.es in plain mode, scripts/<id>.es in "
+                       "Scene mode"),
+        QStringLiteral("Edit the game script and read live checks and runtime errors"));
     connect(m_codeTool, &QToolButton::clicked, this, [this] { selectTool(Tool::Code); });
     m_spriteTool = makeTool(
-        QStringLiteral("Sprites"), QStringLiteral("spriteTool"),
+        QStringLiteral("Sprites"), QStringLiteral("spriteTool"), PixelIcon::Sprites,
         QStringLiteral("Sprite and palette editor: assets/sprites.png + assets/sprites.json"),
         QStringLiteral("Draw sprites on the sheet and edit the project palette"));
     connect(m_spriteTool, &QToolButton::clicked, this, [this] { selectTool(Tool::Sprites); });
-    m_mapTool = makeTool(QStringLiteral("Map"), QStringLiteral("mapTool"),
+    m_mapTool = makeTool(QStringLiteral("Maps"), QStringLiteral("mapTool"), PixelIcon::Map,
                          QStringLiteral("Tile map editor: assets/maps/*.json"),
-                         QStringLiteral("Paint tile maps, preview the whole map and pick tiles from the sheet"));
+                         QStringLiteral("Paint tile maps, preview the whole map and pick tiles "
+                                        "from the sheet"));
     connect(m_mapTool, &QToolButton::clicked, this, [this] { selectTool(Tool::Map); });
-    m_audioTool = makeTool(QStringLiteral("Audio"), QStringLiteral("audioTool"),
-                           QStringLiteral("WAV import and sound ids: assets/audio/*.wav"),
-                           QStringLiteral("Import WAV files and see the play() id of every sound"));
+    m_audioTool = makeTool(
+        QStringLiteral("Audio"), QStringLiteral("audioTool"), PixelIcon::Audio,
+        QStringLiteral("WAV import and sound ids: assets/audio/*.wav"),
+        QStringLiteral("Import WAV files and see the play() id of every sound"));
     connect(m_audioTool, &QToolButton::clicked, this, [this] { selectTool(Tool::Audio); });
 
-    auto *plannedLabel = new QLabel(QStringLiteral("PLANNED"), rail);
-    plannedLabel->setProperty("muted", true);
-    railLayout->addSpacing(14);
+    auto *plannedLabel = new QLabel(QStringLiteral("SOON"), rail);
+    plannedLabel->setProperty("role", "railTitle");
+    railLayout->addSpacing(10);
     railLayout->addWidget(plannedLabel);
     railLayout->addSpacing(2);
 
     struct PlannedTool {
         const char *name;
         const char *stage;
+        PixelIcon icon;
     };
     const PlannedTool planned[] = {
-        {"Rooms", "later - multiple game screens"},
-        {"UI", "later - menus and HUD"},
-        {"3D", "later - the first version is 2D"},
+        {"Rooms", "later - multiple game screens", PixelIcon::Rooms},
+        {"UI", "later - menus and HUD", PixelIcon::Ui},
+        {"3D", "later - the first version is 2D", PixelIcon::ThreeD},
     };
     for (const PlannedTool &t : planned) {
         auto *b = new QToolButton(rail);
         b->setText(QString::fromUtf8(t.name));
+        b->setIcon(QIcon(pixelIconPixmap(t.icon, 2, true)));
+        b->setIconSize(QSize(24, 24));
+        b->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        b->setProperty("role", "tool");
         b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         b->setEnabled(false);
         b->setToolTip(QStringLiteral("Planned - %1").arg(QString::fromUtf8(t.stage)));
         b->setAccessibleDescription(QStringLiteral("Planned tool, not available yet"));
         railLayout->addWidget(b);
     }
-
     railLayout->addStretch(1);
-
-    auto *stage = new QLabel(
-        QStringLiteral("Stage 6: code, preview (F5), sprites, maps, audio and .brv export are "
-                       "live.\nAutosave keeps a recovery copy of unsaved work.\nRooms, UI and "
-                       "3D are planned."),
-        rail);
-    stage->setProperty("muted", true);
-    stage->setWordWrap(true);
-    railLayout->addWidget(stage);
 
     bodyLayout->addWidget(rail);
 
-    // ----------------------------------------------------------- centre
-    auto *splitter = new QSplitter(Qt::Vertical, body);
-    splitter->setChildrenCollapsible(false);
+    // ------------------------------------------------- left / centre / right
+    auto *mainSplit = new QSplitter(Qt::Horizontal, body);
+    mainSplit->setObjectName(QStringLiteral("mainSplit"));
+    mainSplit->setChildrenCollapsible(false);
 
-    m_toolStack = new QStackedWidget(splitter);
+    m_projectPanel = new ProjectPanel;
+    m_projectPanel->setProjectOpen(false);
+
+    auto *centreSplit = new QSplitter(Qt::Vertical);
+    centreSplit->setObjectName(QStringLiteral("centreSplit"));
+    centreSplit->setChildrenCollapsible(false);
+
+    m_toolStack = new QStackedWidget(centreSplit);
     m_toolStack->setObjectName(QStringLiteral("toolStack"));
+    // The stack holds wide tool pages (the sprite editor); letting the layout
+    // ask for the widest one would push the whole window off a laptop screen.
+    m_toolStack->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
 
+    // ---- Scene page (index 0)
+    auto *scenePage = new QWidget(m_toolStack);
+    scenePage->setObjectName(QStringLiteral("scenePage"));
+    auto *sceneLayout = new QVBoxLayout(scenePage);
+    sceneLayout->setContentsMargins(0, 0, 0, 0);
+    sceneLayout->setSpacing(0);
+    m_sceneView = new SceneView(scenePage);
+    sceneLayout->addWidget(m_sceneView, 1);
+
+    // ---- Code page (index 1)
     auto *centre = new QWidget(m_toolStack);
+    centre->setObjectName(QStringLiteral("codePage"));
     auto *centreLayout = new QVBoxLayout(centre);
     centreLayout->setContentsMargins(0, 0, 0, 0);
     centreLayout->setSpacing(0);
@@ -540,9 +579,28 @@ void Workspace::buildUi() {
     fileBar->setFixedHeight(34);
     auto *fileBarLayout = new QHBoxLayout(fileBar);
     fileBarLayout->setContentsMargins(14, 2, 10, 2);
+    fileBarLayout->setSpacing(8);
     m_fileLabel = new QLabel(QStringLiteral("src/main.es"), fileBar);
     m_fileLabel->setProperty("muted", true);
     m_fileLabel->setObjectName(QStringLiteral("fileLabel"));
+    QPushButton *mainViewButton = new QPushButton(QStringLiteral("Show src/main.es"), fileBar);
+    m_showMainButton = mainViewButton;
+    mainViewButton->setObjectName(QStringLiteral("showMainScriptButton"));
+    mainViewButton->setProperty("compact", true);
+    mainViewButton->setVisible(false);
+    mainViewButton->setToolTip(QStringLiteral(
+        "Back to src/main.es: the hand-written script in plain mode, the generated one in "
+        "Scene mode"));
+    connect(mainViewButton, &QPushButton::clicked, this, [this] {
+        m_editingCustom.clear();
+        m_editingPreset.clear();
+        refreshEditorContext();
+        if (m_project.isOpen() && m_sceneMode) {
+            syncEditorToContext();
+            runLint();
+        }
+        m_projectPanel->setActiveScript(QString());
+    });
     m_cursorLabel = new QLabel(QStringLiteral("Ln 1, Col 1"), fileBar);
     m_cursorLabel->setProperty("muted", true);
     m_cursorLabel->setObjectName(QStringLiteral("cursorPosition"));
@@ -550,6 +608,7 @@ void Workspace::buildUi() {
     m_lintSummary->setProperty("muted", true);
     m_lintSummary->setObjectName(QStringLiteral("lintSummary"));
     fileBarLayout->addWidget(m_fileLabel);
+    fileBarLayout->addWidget(mainViewButton);
     fileBarLayout->addStretch(1);
     fileBarLayout->addWidget(m_cursorLabel);
     fileBarLayout->addSpacing(14);
@@ -559,7 +618,7 @@ void Workspace::buildUi() {
     m_editor = new CodeEditor(centre);
     m_editor->setAccessibleName(QStringLiteral("Game code"));
     m_editor->setAccessibleDescription(
-        QStringLiteral("EasyScript source of the open project, file src/main.es"));
+        QStringLiteral("EasyScript source: src/main.es, or a custom script from scripts/"));
     m_editor->setPlaceholderText(QStringLiteral("This project has no code in src/main.es yet."));
     centreLayout->addWidget(m_editor, 1);
 
@@ -574,6 +633,13 @@ void Workspace::buildUi() {
 
     connect(m_editor, &QPlainTextEdit::textChanged, this, [this] {
         if (!m_project.isOpen() || m_loading) return;
+        if (m_editor->isReadOnly()) return;
+        if (!m_editingCustom.isEmpty()) {
+            // A custom script is open: the editor IS scripts/<id>.es.
+            if (CustomScript *cs = findCustomScript(m_editingCustom))
+                cs->text = m_editor->toPlainText();
+            m_sceneDirty = true;
+        }
         if (!m_scriptDirty) {
             m_scriptDirty = true;
             refreshDirty();
@@ -595,24 +661,26 @@ void Workspace::buildUi() {
         QTimer::singleShot(250, this, [this] { runLint(); });
     });
 
-    // ------------------------------------------------------------- dock
-    auto *dock = new QWidget(splitter);
+    // ---- bottom dock: Problems / Log + PICO-8 style console prompt
+    auto *dock = new QWidget(centreSplit);
+    dock->setObjectName(QStringLiteral("bottomDock"));
     auto *dockLayout = new QVBoxLayout(dock);
     dockLayout->setContentsMargins(0, 0, 0, 0);
     dockLayout->setSpacing(0);
 
     auto *dockHeader = new QFrame(dock);
     dockHeader->setProperty("role", "bar");
-    dockHeader->setFixedHeight(32);
+    dockHeader->setFixedHeight(30);
     auto *dockHeaderLayout = new QHBoxLayout(dockHeader);
     dockHeaderLayout->setContentsMargins(14, 2, 10, 2);
-    auto *dockTitle = new QLabel(QStringLiteral("ERRORS & LOG"), dockHeader);
-    dockTitle->setProperty("muted", true);
+    auto *dockTitle = new QLabel(QStringLiteral("PROBLEMS / LOG"), dockHeader);
+    dockTitle->setProperty("role", "dockTitle");
     dockTitle->setAccessibleName(QStringLiteral("Errors & Log"));
     auto *dockNote = new QLabel(
         QStringLiteral("live syntax check - not a parser, the Bravo runtime stays the judge"),
         dockHeader);
     dockNote->setProperty("muted", true);
+    dockNote->setProperty("small", true);
     dockHeaderLayout->addWidget(dockTitle);
     dockHeaderLayout->addStretch(1);
     dockHeaderLayout->addWidget(dockNote);
@@ -622,8 +690,37 @@ void Workspace::buildUi() {
     dockLayout->addWidget(m_log, 1);
     connect(m_log, &LogPanel::diagnosticActivated, this, &Workspace::goToLine);
 
-    // The stacked pages above the dock: Code, Sprites, Map and Audio. Only the
-    // active page is visible; the dock stays in place for every tool.
+    auto *consoleRow = new QFrame(dock);
+    consoleRow->setObjectName(QStringLiteral("consoleRow"));
+    consoleRow->setProperty("role", "console");
+    auto *consoleLayout = new QHBoxLayout(consoleRow);
+    consoleLayout->setContentsMargins(12, 6, 10, 8);
+    consoleLayout->setSpacing(8);
+    auto *prompt = new QLabel(QStringLiteral(">"), consoleRow);
+    prompt->setProperty("role", "prompt");
+    prompt->setAccessibleName(QStringLiteral("Console prompt"));
+    m_consoleInput = new QLineEdit(consoleRow);
+    m_consoleInput->setObjectName(QStringLiteral("consoleInput"));
+    m_consoleInput->setPlaceholderText(
+        QStringLiteral("console: type help and press Enter (run, stop, save, scene, scripts, ls, "
+                       "cat <file>)"));
+    m_consoleInput->setAccessibleName(QStringLiteral("Console command"));
+    m_consoleInput->setAccessibleDescription(QStringLiteral(
+        "Type a console command and press Enter; try help for the full list"));
+    consoleLayout->addWidget(prompt);
+    consoleLayout->addWidget(m_consoleInput, 1);
+    dockLayout->addWidget(consoleRow);
+
+    connect(m_consoleInput, &QLineEdit::returnPressed, this, [this] {
+        const QString line = m_consoleInput->text().trimmed();
+        m_consoleInput->clear();
+        if (line.isEmpty() || !m_project.isOpen()) return;
+        m_log->addInfo(QStringLiteral("> ") + line);
+        runConsoleCommand(line);
+    });
+
+    // ---- the stacked pages: Scene, Code, Sprites, Maps, Audio
+    m_toolStack->addWidget(scenePage);
     m_toolStack->addWidget(centre);
     m_spriteEditor = new SpriteEditor(m_toolStack);
     m_spriteEditor->setObjectName(QStringLiteral("spriteEditorPage"));
@@ -636,15 +733,68 @@ void Workspace::buildUi() {
     m_toolStack->addWidget(m_audioPanel);
     m_toolStack->setCurrentIndex(0);
 
-    splitter->addWidget(m_toolStack);
-    splitter->addWidget(dock);
-    splitter->setStretchFactor(0, 3);
-    splitter->setStretchFactor(1, 1);
-    splitter->setSizes({560, 190});
+    centreSplit->addWidget(m_toolStack);
+    centreSplit->addWidget(dock);
+    centreSplit->setStretchFactor(0, 3);
+    centreSplit->setStretchFactor(1, 1);
+    centreSplit->setSizes({540, 200});
 
-    bodyLayout->addWidget(splitter, 1);
+    m_inspectorPanel = new InspectorPanel;
+
+    mainSplit->addWidget(m_projectPanel);
+    mainSplit->addWidget(centreSplit);
+    mainSplit->addWidget(m_inspectorPanel);
+    mainSplit->setStretchFactor(0, 0);
+    mainSplit->setStretchFactor(1, 1);
+    mainSplit->setStretchFactor(2, 0);
+    mainSplit->setSizes({216, 860, 268});
+
+    bodyLayout->addWidget(mainSplit, 1);
     root->addWidget(body, 1);
+
+    // ------------------------------------------------- Scene wiring (0.2.1)
+    connect(m_sceneView, &SceneView::objectSelected, this, &Workspace::onObjectSelected);
+    connect(m_sceneView, &SceneView::objectMoved, this, &Workspace::onObjectMoved);
+    connect(m_sceneView, &SceneView::scriptDropped, this, &Workspace::onAttachScript);
+    connect(m_sceneView, &SceneView::addObjectRequested, this,
+            [this](double x, double y) { onAddObject(x, y, QString()); });
+    connect(m_sceneView, &SceneView::addObjectWithScriptRequested, this,
+            [this](double x, double y, const QString &scriptId) { onAddObject(x, y, scriptId); });
+
+    connect(m_projectPanel, &ProjectPanel::objectSelected, this, &Workspace::onObjectSelected);
+    connect(m_projectPanel, &ProjectPanel::addObjectRequested, this, [this] {
+        if (!m_project.isOpen()) return;
+        // A free spot that walks across the screen, so several clicks in a row
+        // do not stack objects on top of each other.
+        const int n = m_scene.objects.size();
+        const double x = qBound(0.0, 16.0 + (n * 12) % 116, double(Scene::kScreenWidth - 9));
+        const double y = qBound(0.0, 16.0 + (n * 10) % 88, double(Scene::kScreenHeight - 9));
+        onAddObject(x, y, QString());
+    });
+    connect(m_projectPanel, &ProjectPanel::removeObjectRequested, this, &Workspace::onRemoveObject);
+    connect(m_projectPanel, &ProjectPanel::scriptDroppedOnObject, this, &Workspace::onAttachScript);
+    connect(m_projectPanel, &ProjectPanel::scriptActivated, this, &Workspace::onScriptActivated);
+    connect(m_projectPanel, &ProjectPanel::newScriptRequested, this, &Workspace::onNewScriptRequested);
+    connect(m_projectPanel, &ProjectPanel::deleteScriptRequested, this, &Workspace::onDeleteScript);
+    connect(m_projectPanel, &ProjectPanel::assetRequested, this, [this](const QString &kind) {
+        if (kind == QLatin1String("sprites")) selectTool(Tool::Sprites);
+        else if (kind == QLatin1String("map")) selectTool(Tool::Map);
+        else if (kind == QLatin1String("audio")) selectTool(Tool::Audio);
+    });
+
+    connect(m_inspectorPanel, &InspectorPanel::nameEdited, this, &Workspace::onObjectNameEdited);
+    connect(m_inspectorPanel, &InspectorPanel::spriteEdited, this, &Workspace::onObjectSpriteEdited);
+    connect(m_inspectorPanel, &InspectorPanel::positionEdited, this,
+            &Workspace::onObjectPositionEdited);
+    connect(m_inspectorPanel, &InspectorPanel::drawSpriteEdited, this,
+            &Workspace::onObjectDrawSpriteEdited);
+    connect(m_inspectorPanel, &InspectorPanel::attachScriptRequested, this,
+            &Workspace::onAttachScript);
+    connect(m_inspectorPanel, &InspectorPanel::detachScriptRequested, this,
+            &Workspace::onDetachScript);
 }
+
+// ------------------------------------------------------------------ project
 
 void Workspace::setProject(const Project &project) {
     shutdownPreview();
@@ -653,8 +803,32 @@ void Workspace::setProject(const Project &project) {
     m_project = project;
     m_tool = Tool::Code;
     m_exportedOnce = false;
+    m_editingCustom.clear();
+    m_editingPreset.clear();
+    m_selectedObjectId = 0;
+    m_sceneMode = false;
+    m_scene = Scene();
+    m_customScripts.clear();
+    m_sceneDirty = false;
     if (m_autosaveTimer) m_autosaveTimer->stop();
     updateHeader();
+
+    // Scene and custom scripts first: what the Code tool shows depends on them.
+    if (sceneExists(project)) {
+        QString error;
+        if (loadScene(project, &m_scene, &error)) {
+            m_sceneMode = true;
+        } else {
+            m_scene = Scene();
+            m_log->addError(QStringLiteral("Scene: objects.json could not be read, so the project "
+                                           "opens in plain script mode: %1")
+                                .arg(error));
+        }
+        QString scriptError;
+        if (!loadCustomScripts(project, &m_customScripts, &scriptError) &&
+            !scriptError.isEmpty())
+            m_log->addError(QStringLiteral("Scripts: ") + scriptError);
+    }
 
     loadScript(); // sets m_scriptDirty = false and lints the script
 
@@ -671,7 +845,15 @@ void Workspace::setProject(const Project &project) {
     m_audioPanel->setProject(project);
     m_loading = false;
 
-    selectTool(Tool::Code);
+    m_projectPanel->setProjectOpen(true);
+    m_inspectorPanel->setProjectOpen(true);
+    m_inspectorPanel->setSceneMode(m_sceneMode);
+    syncSceneSprites();
+    m_inspectorPanel->setScripts(m_customScripts);
+    refreshSceneUi();
+    refreshEditorContext();
+
+    selectTool(m_sceneMode ? Tool::Scene : Tool::Code);
     m_exportStatus->setText(QStringLiteral("Export: not built yet"));
     m_exportStatus->setToolTip(
         QStringLiteral("No .brv package has been built for this project yet."));
@@ -689,6 +871,10 @@ void Workspace::setProject(const Project &project) {
     updateRunButtons();
     updatePreviewStatus();
     emit dirtyChanged(m_dirty);
+    if (m_sceneMode)
+        m_log->addInfo(QStringLiteral("Scene mode: %1 object(s) from objects.json; src/main.es "
+                                      "is generated from the scene")
+                           .arg(m_scene.objects.size()));
 }
 
 void Workspace::clearProject() {
@@ -697,7 +883,15 @@ void Workspace::clearProject() {
     m_settingProject = true;
     if (m_autosaveTimer) m_autosaveTimer->stop();
     m_project = Project();
+    m_sceneMode = false;
+    m_scene = Scene();
+    m_customScripts.clear();
+    m_selectedObjectId = 0;
+    m_editingCustom.clear();
+    m_editingPreset.clear();
+    m_sceneDirty = false;
     m_loading = true;
+    m_editor->setReadOnly(false);
     m_editor->clear();
     m_loading = false;
     m_scriptDirty = false;
@@ -708,6 +902,13 @@ void Workspace::clearProject() {
     m_spriteEditor->clear();
     m_mapEditor->clear();
     m_audioPanel->clear();
+    m_projectPanel->setProjectOpen(false);
+    m_inspectorPanel->setProjectOpen(false);
+    m_inspectorPanel->setSceneMode(false);
+    m_inspectorPanel->setScripts({});
+    syncSceneSprites();
+    refreshSceneUi();
+    refreshEditorContext();
     updateHeader();
     selectTool(Tool::Code);
     m_exportStatus->setText(QStringLiteral("Export: not built yet"));
@@ -733,7 +934,7 @@ void Workspace::updateSaveButton() {
 void Workspace::refreshDirty() {
     bool now = false;
     if (m_project.isOpen())
-        now = m_scriptDirty || m_spriteEditor->isDirty() || m_mapEditor->isDirty();
+        now = m_scriptDirty || m_sceneDirty || m_spriteEditor->isDirty() || m_mapEditor->isDirty();
     const bool changed = now != m_dirty;
     m_dirty = now;
     updateSaveButton();
@@ -760,12 +961,13 @@ void Workspace::refreshDirty() {
 void Workspace::selectTool(Tool tool) {
     m_tool = tool;
     if (m_toolStack) {
-        int index = 0;
+        int index = 1;
         switch (tool) {
-        case Tool::Code: index = 0; break;
-        case Tool::Sprites: index = 1; break;
-        case Tool::Map: index = 2; break;
-        case Tool::Audio: index = 3; break;
+        case Tool::Scene: index = 0; break;
+        case Tool::Code: index = 1; break;
+        case Tool::Sprites: index = 2; break;
+        case Tool::Map: index = 3; break;
+        case Tool::Audio: index = 4; break;
         }
         m_toolStack->setCurrentIndex(index);
     }
@@ -773,6 +975,7 @@ void Workspace::selectTool(Tool tool) {
 }
 
 void Workspace::updateToolButtons() {
+    if (m_sceneTool) m_sceneTool->setChecked(m_tool == Tool::Scene);
     if (m_codeTool) m_codeTool->setChecked(m_tool == Tool::Code);
     if (m_spriteTool) m_spriteTool->setChecked(m_tool == Tool::Sprites);
     if (m_mapTool) m_mapTool->setChecked(m_tool == Tool::Map);
@@ -811,6 +1014,15 @@ bool Workspace::saveAssets(QString *error) {
         if (!m_mapEditor->save(&err))
             return fail(err.isEmpty() ? QStringLiteral("The map could not be saved.") : err);
     }
+    // Scene mode: objects.json and scripts/<id>.es next to src/main.es (which
+    // the main window has already written from scriptText()).
+    if (m_sceneMode) {
+        QString err;
+        if (!saveScene(m_project, m_scene, &err))
+            return fail(err.isEmpty() ? QStringLiteral("objects.json could not be saved.") : err);
+        if (!saveCustomScripts(m_project, m_customScripts, &err))
+            return fail(err.isEmpty() ? QStringLiteral("The scripts could not be saved.") : err);
+    }
     refreshDirty();
     return true;
 }
@@ -820,7 +1032,7 @@ bool Workspace::autosaveNow() {
 
     RecoveryState state;
     state.savedAt = QDateTime::currentDateTimeUtc();
-    state.script = m_editor->toPlainText();
+    state.script = scriptText();
     if (m_spriteEditor->hasDocument()) {
         state.palette = m_spriteEditor->palette().colors;
         if (m_spriteEditor->isDirty()) {
@@ -833,6 +1045,11 @@ bool Workspace::autosaveNow() {
         QString stem;
         const QString json = m_mapEditor->mapJsonForRecovery(&stem);
         if (!json.isEmpty()) state.maps.append({stem, json});
+    }
+    if (m_sceneMode) {
+        state.hasScene = true;
+        state.sceneJson = sceneJsonText(m_scene);
+        state.scripts = m_customScripts;
     }
 
     const bool first = !recoveryExists(m_project);
@@ -848,21 +1065,12 @@ bool Workspace::autosaveNow() {
     return true;
 }
 
-void Workspace::applyRecoveryState(const RecoveryState &state) {
-    if (!m_project.isOpen()) return;
-
-    m_loading = true;
-    m_editor->setPlainText(state.script);
-    m_loading = false;
-    m_scriptDirty = true;
-
-    QStringList restored;
-    restored << QStringLiteral("src/main.es");
+void Workspace::ingestRecoveryAssets(const RecoveryState &state, QStringList *restored) {
     if (state.hasSprites) {
         QString err;
         if (m_spriteEditor->applyRecovery(state.spritePng, state.spriteJson, state.palette,
                                           &err)) {
-            restored << QStringLiteral("sprites and palette");
+            restored->append(QStringLiteral("sprites and palette"));
         } else {
             m_log->addError(QStringLiteral("Recovery: ") + err);
         }
@@ -870,9 +1078,63 @@ void Workspace::applyRecoveryState(const RecoveryState &state) {
     for (const RecoveryMap &m : state.maps) {
         QString err;
         if (m_mapEditor->applyRecoveryMap(m.stem, m.json, &err))
-            restored << QStringLiteral("maps/%1").arg(m.stem);
+            restored->append(QStringLiteral("maps/%1").arg(m.stem));
         else
             m_log->addError(QStringLiteral("Recovery: ") + err);
+    }
+}
+
+void Workspace::applyRecoveryState(const RecoveryState &state) {
+    if (!m_project.isOpen()) return;
+
+    m_editingCustom.clear();
+    m_editingPreset.clear();
+    m_selectedObjectId = 0;
+    QStringList restored;
+
+    if (state.hasScene) {
+        Scene restoredScene;
+        QString perr;
+        m_loading = true;
+        if (parseSceneJson(state.sceneJson, &restoredScene, &perr)) {
+            m_scene = restoredScene;
+            m_sceneMode = true;
+            m_customScripts = state.scripts;
+            restored << QStringLiteral("objects.json");
+            for (const CustomScript &cs : m_customScripts)
+                restored << QStringLiteral("scripts/%1").arg(cs.id);
+        } else {
+            m_log->addError(QStringLiteral("Recovery: ") + perr);
+        }
+        m_loading = false;
+        ingestRecoveryAssets(state, &restored);
+        if (m_sceneMode) {
+            m_sceneDirty = true;
+            m_scriptDirty = true;
+            m_inspectorPanel->setSceneMode(true);
+            m_inspectorPanel->setScripts(m_customScripts);
+            syncSceneSprites();
+            refreshSceneUi();
+            refreshEditorContext();
+            syncEditorToContext(); // generated src/main.es, read-only
+        }
+    } else {
+        // The autosave copy was made in plain script mode.
+        m_sceneMode = false;
+        m_scene = Scene();
+        m_customScripts.clear();
+        m_loading = true;
+        m_editor->setPlainText(state.script);
+        m_loading = false;
+        m_editor->setReadOnly(false);
+        m_scriptDirty = true;
+        ingestRecoveryAssets(state, &restored);
+        restored.prepend(QStringLiteral("src/main.es"));
+        m_inspectorPanel->setSceneMode(false);
+        m_inspectorPanel->setScripts({});
+        syncSceneSprites();
+        refreshSceneUi();
+        refreshEditorContext();
     }
 
     // Runtime findings described the old text; re-check the restored script.
@@ -883,7 +1145,8 @@ void Workspace::applyRecoveryState(const RecoveryState &state) {
         updatePreviewStatus();
     }
     refreshDirty();
-    m_log->addInfo(QStringLiteral("Recovery: restored %1 from the autosave copy. Save to keep it.")
+    m_log->addInfo(QStringLiteral("Recovery: restored %1 from the autosave copy. Save to keep "
+                                  "it.")
                        .arg(restored.join(QStringLiteral(", "))));
 }
 
@@ -891,17 +1154,32 @@ void Workspace::updateHeader() {
     if (!m_project.isOpen()) {
         m_projectName->setText(QStringLiteral("-"));
         m_projectPath->setText(QString());
-        m_fileLabel->setText(QStringLiteral("src/main.es"));
+        refreshEditorContext();
         return;
     }
     m_projectName->setText(m_project.name);
     m_projectPath->setText(m_project.rootPath);
     m_projectPath->setToolTip(m_project.rootPath);
-    m_fileLabel->setText(m_project.entryPath);
+    refreshEditorContext();
 }
 
 bool Workspace::loadScript() {
     if (!m_project.isOpen()) return false;
+
+    m_editingCustom.clear();
+    m_editingPreset.clear();
+    m_runtimeDiagnostics.clear();
+
+    if (m_sceneMode) {
+        // Scene mode: src/main.es is generated. It is shown read-only in the
+        // Code tool; the generated text is what Save writes to disk.
+        syncEditorToContext();
+        refreshEditorContext();
+        runLint();
+        m_scriptDirty = false;
+        refreshDirty();
+        return true;
+    }
 
     QString text;
     QString error;
@@ -910,10 +1188,12 @@ bool Workspace::loadScript() {
         m_loading = true;
         m_editor->setPlainText(QString());
         m_loading = false;
+        m_editor->setReadOnly(false);
         m_scriptDirty = false;
         m_lintDiagnostics.clear();
         m_log->setDiagnostics({});
         m_lintSummary->clear();
+        refreshEditorContext();
         refreshDirty();
         m_log->addError(error);
         return false;
@@ -921,17 +1201,22 @@ bool Workspace::loadScript() {
     m_loading = true;
     m_editor->setPlainText(text);
     m_loading = false;
-    m_runtimeDiagnostics.clear();
+    m_editor->setReadOnly(false);
+    refreshEditorContext();
     runLint();
     m_scriptDirty = false;
     refreshDirty();
     return true;
 }
 
-QString Workspace::scriptText() const { return m_editor->toPlainText(); }
+QString Workspace::scriptText() const {
+    if (m_project.isOpen() && m_sceneMode) return generateMainScript(m_scene, m_customScripts);
+    return m_editor->toPlainText();
+}
 
 void Workspace::markSaved() {
     m_scriptDirty = false;
+    m_sceneDirty = false;
     m_spriteEditor->markSaved();
     m_mapEditor->markSaved();
     if (m_autosaveTimer) m_autosaveTimer->stop();
@@ -960,13 +1245,19 @@ void Workspace::refreshProblems() {
     }
 }
 
+QString Workspace::currentSourceForLint() const {
+    if (m_sceneMode && m_editingCustom.isEmpty() && m_editingPreset.isEmpty())
+        return generateMainScript(m_scene, m_customScripts);
+    return m_editor->toPlainText();
+}
+
 void Workspace::runLint() {
     if (!m_project.isOpen()) {
         m_lintDiagnostics.clear();
         m_log->setDiagnostics({});
         return;
     }
-    m_lintDiagnostics = lintEasyScript(m_editor->toPlainText());
+    m_lintDiagnostics = lintEasyScript(currentSourceForLint());
     refreshProblems();
 }
 
@@ -983,8 +1274,542 @@ void Workspace::goToLine(int line) {
 }
 
 void Workspace::focusEditor() {
+    // In Scene mode the scene is the main work surface; the Code tool is for
+    // custom scripts and for reading the generated src/main.es.
+    if (m_project.isOpen() && m_sceneMode && m_editingCustom.isEmpty() &&
+        m_editingPreset.isEmpty()) {
+        selectTool(Tool::Scene);
+        if (m_sceneView) m_sceneView->setFocus();
+        return;
+    }
     selectTool(Tool::Code);
     m_editor->setFocus();
+}
+
+// ------------------------------------------------------------- Scene (0.2.1)
+
+CustomScript *Workspace::findCustomScript(const QString &id) {
+    for (CustomScript &cs : m_customScripts)
+        if (cs.id == id) return &cs;
+    return nullptr;
+}
+
+SceneObject *Workspace::selectedObjectPtr() {
+    return m_selectedObjectId != 0 ? m_scene.findObject(m_selectedObjectId) : nullptr;
+}
+
+void Workspace::syncSceneSprites() {
+    m_sceneView->setSprites(m_spriteEditor->document(), m_spriteEditor->palette());
+    m_projectPanel->setSprites(m_spriteEditor->document(), m_spriteEditor->palette());
+    QStringList names;
+    for (const SpriteRect &r : m_spriteEditor->document().sprites) names << r.name;
+    m_inspectorPanel->setSprites(names);
+}
+
+void Workspace::refreshSceneUi(bool rebuildInspector) {
+    if (m_selectedObjectId != 0 && !m_scene.findObject(m_selectedObjectId)) m_selectedObjectId = 0;
+    m_sceneView->setScene(m_scene);
+    m_sceneView->setSelectedObject(m_selectedObjectId);
+    m_projectPanel->setScene(m_scene, m_selectedObjectId);
+    m_projectPanel->setScripts(m_customScripts);
+    m_projectPanel->setSceneMode(m_sceneMode);
+    m_projectPanel->setActiveScript(!m_editingCustom.isEmpty() ? m_editingCustom : m_editingPreset);
+    m_inspectorPanel->setScripts(m_customScripts);
+    m_inspectorPanel->setSceneMode(m_sceneMode);
+    if (rebuildInspector)
+        m_inspectorPanel->showObject(m_scene.findObject(m_selectedObjectId));
+}
+
+void Workspace::refreshEditorContext() {
+    if (!m_project.isOpen()) {
+        m_fileLabel->setText(QStringLiteral("src/main.es"));
+        if (m_showMainButton) m_showMainButton->setVisible(false);
+        return;
+    }
+    // "Show src/main.es" only means something while another file (a custom
+    // script or a preset) is open in the Code tool.
+    if (m_showMainButton)
+        m_showMainButton->setVisible(
+            m_sceneMode && (!m_editingCustom.isEmpty() || !m_editingPreset.isEmpty()));
+    if (!m_editingPreset.isEmpty()) {
+        const ScriptPreset *p = findPreset(m_editingPreset);
+        m_fileLabel->setText(QStringLiteral("Preset: %1 (built-in - read-only)")
+                                 .arg(p ? p->title : m_editingPreset));
+    } else if (!m_editingCustom.isEmpty()) {
+        m_fileLabel->setText(QStringLiteral("scripts/%1.es").arg(m_editingCustom));
+    } else if (m_sceneMode) {
+        m_fileLabel->setText(QStringLiteral("%1 (generated from the scene - read-only)")
+                                 .arg(m_project.entryPath));
+    } else {
+        m_fileLabel->setText(m_project.entryPath);
+    }
+}
+
+void Workspace::syncEditorToContext() {
+    if (!m_project.isOpen()) {
+        m_loading = true;
+        m_editor->clear();
+        m_loading = false;
+        m_editor->setReadOnly(false);
+        return;
+    }
+    QString text;
+    bool readOnly = false;
+    if (!m_editingPreset.isEmpty()) {
+        const ScriptPreset *p = findPreset(m_editingPreset);
+        text = p ? p->source : QString();
+        readOnly = true;
+    } else if (!m_editingCustom.isEmpty()) {
+        const CustomScript *cs = findCustomScript(m_editingCustom);
+        text = cs ? cs->text : QString();
+        readOnly = false;
+    } else if (m_sceneMode) {
+        text = generateMainScript(m_scene, m_customScripts);
+        readOnly = true;
+    } else {
+        m_editor->setReadOnly(false);
+        return; // plain mode: the editor holds the hand-written src/main.es
+    }
+    m_loading = true;
+    m_editor->setPlainText(text);
+    m_loading = false;
+    m_editor->setReadOnly(readOnly);
+    QTextCursor start(m_editor->document());
+    m_editor->setTextCursor(start);
+}
+
+void Workspace::sceneEdited() {
+    m_sceneDirty = true;
+    if (!m_runtimeDiagnostics.isEmpty()) m_runtimeDiagnostics.clear();
+    if (m_phase != PreviewPhase::Idle) {
+        m_previewStale = true;
+        updatePreviewStatus();
+    }
+    if (m_sceneMode && m_editingCustom.isEmpty() && m_editingPreset.isEmpty())
+        syncEditorToContext();
+    refreshSceneUi();
+    refreshDirty();
+    runLint();
+}
+
+void Workspace::enterSceneMode(const QString &reason) {
+    if (m_sceneMode || !m_project.isOpen()) return;
+    m_sceneMode = true;
+    m_editingCustom.clear();
+    m_editingPreset.clear();
+
+    // Switching never throws the hand-written script away: it is kept as a
+    // custom script (scripts/<id>.es) so nothing the user wrote is lost.
+    const QString old = m_editor->toPlainText();
+    if (!old.trimmed().isEmpty()) {
+        QString backup = QStringLiteral("main_backup");
+        int n = 2;
+        while (isPresetScript(backup) || findCustomScript(backup))
+            backup = QStringLiteral("main_backup_%1").arg(n++);
+        m_customScripts.append({backup, old});
+        m_log->addInfo(QStringLiteral("Scene: the hand-written script was kept as "
+                                      "scripts/%1.es (it is no longer src/main.es: BravoGE "
+                                      "generates src/main.es from the scene)")
+                           .arg(backup));
+    }
+    m_sceneDirty = true;
+    m_log->addInfo(QStringLiteral("Scene mode on: %1. src/main.es is now generated from "
+                                  "objects.json and the scripts attached to the objects.")
+                       .arg(reason));
+    refreshSceneUi();
+    refreshEditorContext();
+    syncEditorToContext();
+    refreshDirty();
+}
+
+void Workspace::selectObject(int id) {
+    if (id != 0 && !m_scene.findObject(id)) id = 0;
+    onObjectSelected(id);
+}
+
+void Workspace::onObjectSelected(int id) {
+    if (!m_scene.findObject(id)) id = 0;
+    m_selectedObjectId = id;
+    m_sceneView->setSelectedObject(id);
+    m_projectPanel->setSelectedObject(id);
+    m_inspectorPanel->showObject(m_scene.findObject(id));
+}
+
+void Workspace::onAddObject(double x, double y, const QString &scriptId) {
+    if (!m_project.isOpen()) return;
+    if (!m_sceneMode) enterSceneMode(QStringLiteral("added the first object"));
+
+    QString base = QStringLiteral("object");
+    if (!scriptId.isEmpty()) {
+        if (const ScriptPreset *p = findPreset(scriptId))
+            base = p->id;
+        else if (isValidScriptId(scriptId))
+            base = scriptId;
+    }
+    const QString name = m_scene.uniqueObjectName(base);
+    const SpriteDocument &doc = m_spriteEditor->document();
+    QString sprite;
+    if (doc.findSprite(QStringLiteral("hero")))
+        sprite = QStringLiteral("hero");
+    else if (!doc.sprites.isEmpty())
+        sprite = doc.sprites.first().name;
+
+    const QString scriptLabelForLog = scriptId.isEmpty() ? QString() : scriptLabel(scriptId, m_customScripts);
+    SceneObject *added = m_scene.addObject(name, sprite, x, y);
+    if (!added) {
+        m_log->addError(QStringLiteral("Scene: could not add an object named \"%1\".").arg(name));
+        return;
+    }
+    const int newId = added->id;
+    if (!scriptId.isEmpty()) {
+        if (!isValidScriptRef(scriptId) || scriptKind(scriptId, m_customScripts).isEmpty()) {
+            m_log->addError(QStringLiteral("Scene: cannot attach \"%1\" - there is no such script.")
+                                .arg(scriptId));
+        } else if (!m_scene.attachScript(newId, scriptId)) {
+            m_log->addError(QStringLiteral("Scene: could not attach \"%1\" to %2.")
+                                .arg(scriptId, name));
+        }
+    }
+    m_selectedObjectId = newId;
+    if (!scriptId.isEmpty())
+        m_log->addInfo(QStringLiteral("Scene: added object %1 (#%2) at %3, %4 with %5")
+                           .arg(name)
+                           .arg(newId)
+                           .arg(x)
+                           .arg(y)
+                           .arg(scriptLabelForLog));
+    else
+        m_log->addInfo(QStringLiteral("Scene: added object %1 (#%2) at %3, %4")
+                           .arg(name)
+                           .arg(newId)
+                           .arg(x)
+                           .arg(y));
+    sceneEdited();
+}
+
+void Workspace::onRemoveObject(int id) {
+    const SceneObject *o = m_scene.findObject(id);
+    if (!o) return;
+    const QString name = o->name;
+    if (!m_scene.removeObject(id)) return;
+    if (m_selectedObjectId == id) m_selectedObjectId = 0;
+    m_log->addInfo(QStringLiteral("Scene: removed object %1 (#%2)").arg(name).arg(id));
+    sceneEdited();
+}
+
+void Workspace::onObjectMoved(int id, double x, double y) {
+    if (!m_scene.findObject(id)) return;
+    if (!m_scene.moveObject(id, x, y)) return;
+    sceneEdited();
+}
+
+void Workspace::onObjectNameEdited(int id, const QString &name) {
+    SceneObject *o = m_scene.findObject(id);
+    if (!o || o->name == name) return;
+    QString reason;
+    if (!isValidObjectName(name, &reason)) {
+        m_log->addError(QStringLiteral("Scene: %1").arg(reason));
+        refreshSceneUi();
+        return;
+    }
+    if (m_scene.hasObjectNamed(name)) {
+        m_log->addError(QStringLiteral("Scene: an object named \"%1\" already exists.").arg(name));
+        refreshSceneUi();
+        return;
+    }
+    const QString old = o->name;
+    o->name = name;
+    m_log->addInfo(QStringLiteral("Scene: renamed %1 (#%2) to %3").arg(old).arg(id).arg(name));
+    sceneEdited();
+}
+
+void Workspace::onObjectSpriteEdited(int id, const QString &sprite) {
+    SceneObject *o = m_scene.findObject(id);
+    if (!o || o->sprite == sprite) return;
+    o->sprite = sprite;
+    m_log->addInfo(sprite.isEmpty()
+                       ? QStringLiteral("Scene: %1 no longer draws a sprite").arg(o->name)
+                       : QStringLiteral("Scene: %1 now uses sprite \"%2\"").arg(o->name, sprite));
+    sceneEdited();
+}
+
+void Workspace::onObjectPositionEdited(int id, double x, double y) {
+    if (!m_scene.findObject(id)) return;
+    if (!m_scene.moveObject(id, x, y)) return;
+    sceneEdited();
+}
+
+void Workspace::onObjectDrawSpriteEdited(int id, bool draw) {
+    SceneObject *o = m_scene.findObject(id);
+    if (!o || o->drawSprite == draw) return;
+    o->drawSprite = draw;
+    m_log->addInfo(QStringLiteral("Scene: %1 %2")
+                       .arg(o->name, draw ? QStringLiteral("draws its sprite before scripts")
+                                          : QStringLiteral("no longer draws its sprite")));
+    sceneEdited();
+}
+
+void Workspace::onAttachScript(int objectId, const QString &scriptId) {
+    if (!m_project.isOpen()) return;
+    const SceneObject *o = m_scene.findObject(objectId);
+    if (!o) {
+        m_log->addError(QStringLiteral("Scene: cannot attach %1 - there is no object #%2.")
+                            .arg(scriptId)
+                            .arg(objectId));
+        return;
+    }
+    const QString objectName = o->name;
+    if (!isValidScriptRef(scriptId)) {
+        m_log->addError(QStringLiteral("Scene: \"%1\" is not a script id that can be attached.")
+                            .arg(scriptId));
+        return;
+    }
+    if (scriptKind(scriptId, m_customScripts).isEmpty()) {
+        m_log->addError(QStringLiteral("Scene: cannot attach \"%1\" to %2 - there is no preset or "
+                                       "scripts/%1.es.")
+                            .arg(scriptId, objectName));
+        return;
+    }
+    if (o->scripts.contains(scriptId)) {
+        m_log->addInfo(QStringLiteral("Scene: %1 already has %2 attached.")
+                           .arg(objectName, scriptLabel(scriptId, m_customScripts)));
+        return;
+    }
+    const QString label = scriptLabel(scriptId, m_customScripts);
+    if (!m_scene.attachScript(objectId, scriptId)) {
+        m_log->addError(QStringLiteral("Scene: could not attach %1 to %2.")
+                            .arg(scriptId, objectName));
+        return;
+    }
+    m_log->addInfo(QStringLiteral("Scene: attached %1 to %2 (#%3)")
+                       .arg(label, objectName)
+                       .arg(objectId));
+    sceneEdited();
+}
+
+void Workspace::onDetachScript(int objectId, const QString &scriptId) {
+    const SceneObject *o = m_scene.findObject(objectId);
+    if (!o) return;
+    const QString objectName = o->name;
+    if (!m_scene.detachScript(objectId, scriptId)) return;
+    m_log->addInfo(QStringLiteral("Scene: detached %1 from %2 (#%3)")
+                       .arg(scriptLabel(scriptId, m_customScripts), objectName)
+                       .arg(objectId));
+    sceneEdited();
+}
+
+void Workspace::onDeleteScript(const QString &id) {
+    int index = -1;
+    for (int i = 0; i < m_customScripts.size(); ++i)
+        if (m_customScripts.at(i).id == id) index = i;
+    if (index < 0) return;
+    m_customScripts.removeAt(index);
+    int detached = 0;
+    for (SceneObject &o : m_scene.objects) {
+        while (o.scripts.removeAll(id) > 0) ++detached;
+    }
+    if (m_editingCustom == id) m_editingCustom.clear();
+    m_log->addInfo(detached > 0
+                       ? QStringLiteral("Scene: deleted script %1 and detached it from %2 "
+                                        "object(s)")
+                             .arg(id)
+                             .arg(detached)
+                       : QStringLiteral("Scene: deleted script %1").arg(id));
+    sceneEdited();
+    refreshEditorContext();
+}
+
+void Workspace::onScriptActivated(const QString &scriptId) {
+    if (!m_project.isOpen()) return;
+    if (isPresetScript(scriptId)) {
+        m_editingCustom.clear();
+        m_editingPreset = scriptId;
+        selectTool(Tool::Code);
+        refreshEditorContext();
+        syncEditorToContext();
+        runLint();
+        m_projectPanel->setActiveScript(scriptId);
+        return;
+    }
+    if (!openCustomScript(scriptId))
+        m_log->addError(QStringLiteral("Scene: there is no custom script \"%1\".").arg(scriptId));
+}
+
+bool Workspace::addCustomScript(const QString &id, const QString &text, QString *error) {
+    auto fail = [&](const QString &message) {
+        if (error) *error = message;
+        return false;
+    };
+    if (!m_project.isOpen()) return fail(QStringLiteral("There is no open project."));
+    QString reason;
+    if (!isValidScriptId(id, &reason)) return fail(reason);
+    if (isPresetScript(id))
+        return fail(QStringLiteral("\"%1\" is a built-in preset id; pick another name.").arg(id));
+    if (findCustomScript(id))
+        return fail(QStringLiteral("A script named \"%1\" already exists.").arg(id));
+    if (!m_sceneMode) enterSceneMode(QStringLiteral("added the script %1").arg(id));
+    m_customScripts.append(
+        {id, text.isEmpty() ? customScriptTemplate(id) : text});
+    m_log->addInfo(QStringLiteral("Scene: created script scripts/%1.es").arg(id));
+    sceneEdited();
+    openCustomScript(id);
+    return true;
+}
+
+bool Workspace::openCustomScript(const QString &id) {
+    if (!m_project.isOpen() || !findCustomScript(id)) return false;
+    m_editingPreset.clear();
+    m_editingCustom = id;
+    selectTool(Tool::Code);
+    refreshEditorContext();
+    syncEditorToContext();
+    runLint();
+    m_projectPanel->setActiveScript(id);
+    return true;
+}
+
+void Workspace::onNewScriptRequested() {
+    if (!m_project.isOpen()) return;
+    QString suggestion = QStringLiteral("my_script");
+    int n = 2;
+    while (isPresetScript(suggestion) || findCustomScript(suggestion))
+        suggestion = QStringLiteral("my_script_%1").arg(n++);
+    for (;;) {
+        bool ok = false;
+        const QString id =
+            QInputDialog::getText(this, QStringLiteral("New Script"),
+                                  QStringLiteral("Script name (a-z, 0-9 and _, starting with a "
+                                                 "letter; saved as scripts/<name>.es):"),
+                                  QLineEdit::Normal, suggestion, &ok)
+                .trimmed();
+        if (!ok) return;
+        QString error;
+        if (addCustomScript(id, QString(), &error)) return;
+        QMessageBox::warning(this, QStringLiteral("New Script"), error);
+        suggestion = id;
+    }
+}
+
+// --------------------------------------------------------------- console
+
+QString Workspace::runConsoleCommand(const QString &raw) {
+    auto reply = [this](const QString &text, bool error = false) {
+        if (error)
+            m_log->addError(text);
+        else
+            m_log->addInfo(text);
+        m_lastLogReply = text;
+        return text;
+    };
+    if (!m_project.isOpen()) return reply(QStringLiteral("No project is open."), true);
+    const QString line = raw.trimmed();
+    if (line.isEmpty()) return QString();
+
+    const QString cmd = line.section(QLatin1Char(' '), 0, 0).toLower();
+    const QString rest = line.mid(cmd.length()).trimmed();
+
+    if (cmd == QLatin1String("help"))
+        return reply(QStringLiteral("Commands: help, run, stop, save, export, scene, scripts, ls, "
+                                    "cat <file>, version, clear"));
+    if (cmd == QLatin1String("run") || cmd == QLatin1String("play")) {
+        emit runRequested();
+        return reply(QStringLiteral("Run: requested (saves first, then starts the Bravo "
+                                    "runtime)."));
+    }
+    if (cmd == QLatin1String("stop")) {
+        emit stopRequested();
+        return reply(QStringLiteral("Stop: requested."));
+    }
+    if (cmd == QLatin1String("save")) {
+        emit saveRequested();
+        return reply(QStringLiteral("Save: requested."));
+    }
+    if (cmd == QLatin1String("export")) {
+        emit exportRequested();
+        return reply(QStringLiteral("Export: requested (checks the project, then writes the "
+                                    ".brv package)."));
+    }
+    if (cmd == QLatin1String("clear")) {
+        m_log->clearLog();
+        m_log->addInfo(QStringLiteral("Log cleared."));
+        m_lastLogReply.clear();
+        return QString();
+    }
+    if (cmd == QLatin1String("version"))
+        return reply(QStringLiteral("BravoGE %1").arg(QString::fromLatin1(BRAVOGE_VERSION)));
+    if (cmd == QLatin1String("scene")) {
+        if (!m_sceneMode)
+            return reply(QStringLiteral("Plain script mode: there is no objects.json. Add an "
+                                        "object to switch to Scene mode."));
+        if (m_scene.objects.isEmpty()) return reply(QStringLiteral("Scene: 0 objects."));
+        QStringList rows;
+        for (const SceneObject &o : m_scene.objects)
+            rows << QStringLiteral("#%1 %2 at %3,%4  sprite %5  scripts %6")
+                        .arg(o.id)
+                        .arg(o.name)
+                        .arg(o.x)
+                        .arg(o.y)
+                        .arg(o.sprite.isEmpty() ? QStringLiteral("-") : o.sprite,
+                             o.scripts.isEmpty() ? QStringLiteral("-")
+                                                 : o.scripts.join(QStringLiteral(",")));
+        reply(QStringLiteral("Scene: %1 object(s):").arg(m_scene.objects.size()));
+        for (const QString &row : rows) m_log->addInfo(QStringLiteral("  ") + row);
+        return rows.join(QLatin1Char('\n'));
+    }
+    if (cmd == QLatin1String("scripts")) {
+        QStringList presets;
+        for (const ScriptPreset &p : scriptPresets()) presets << p.id;
+        QStringList customs;
+        for (const CustomScript &c : m_customScripts) customs << c.id;
+        return reply(QStringLiteral("Scripts: presets %1; custom %2")
+                         .arg(presets.join(QStringLiteral(", ")),
+                              customs.isEmpty() ? QStringLiteral("(none)")
+                                                : customs.join(QStringLiteral(", "))));
+    }
+    if (cmd == QLatin1String("ls")) {
+        const QString root = m_project.rootPath;
+        QDirIterator it(root, QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot,
+                        QDirIterator::Subdirectories);
+        QStringList files;
+        while (it.hasNext()) {
+            const QString path = it.next();
+            const QString rel = QDir(root).relativeFilePath(path);
+            if (rel.startsWith(QStringLiteral(".bravoge/"))) continue;
+            files << rel;
+            if (files.size() >= 200) break;
+        }
+        files.sort();
+        if (files.isEmpty()) return reply(QStringLiteral("ls: no files."));
+        reply(QStringLiteral("ls: %1 file(s):").arg(files.size()));
+        for (const QString &f : files) m_log->addInfo(QStringLiteral("  ") + f);
+        return files.join(QLatin1Char('\n'));
+    }
+    if (cmd == QLatin1String("cat")) {
+        if (rest.isEmpty())
+            return reply(QStringLiteral("cat: which file? Example: cat src/main.es"), true);
+        const QString path = m_project.resolveInside(rest);
+        if (path.isEmpty())
+            return reply(QStringLiteral("cat: %1 is not a file inside the project folder.")
+                             .arg(rest),
+                         true);
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly))
+            return reply(QStringLiteral("cat: cannot read %1.").arg(rest), true);
+        const QString text = QString::fromUtf8(f.readAll());
+        const QStringList lines = text.split(QLatin1Char('\n'));
+        int shown = 0;
+        for (const QString &l : lines) {
+            if (shown >= 200) {
+                m_log->addInfo(QStringLiteral("  ... (shortened; see the file for the rest)"));
+                break;
+            }
+            m_log->addInfo(QStringLiteral("  ") + l);
+            ++shown;
+        }
+        m_lastLogReply = text;
+        return text;
+    }
+    return reply(QStringLiteral("Unknown command \"%1\". Type help for the list.").arg(cmd), true);
 }
 
 // --------------------------------------------------------------------- preview

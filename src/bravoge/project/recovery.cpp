@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QSaveFile>
+#include <QSet>
 #include <QStringList>
 
 namespace bravoge {
@@ -90,6 +91,18 @@ bool writeRecovery(const Project &project, const RecoveryState &state, QString *
     }
     if (!maps.isEmpty()) root.insert(QStringLiteral("maps"), maps);
 
+    if (state.hasScene) root.insert(QStringLiteral("scene"), state.sceneJson);
+    if (state.hasScene || !state.scripts.isEmpty()) {
+        QJsonArray scripts;
+        for (const CustomScript &cs : state.scripts) {
+            QJsonObject o;
+            o.insert(QStringLiteral("id"), cs.id);
+            o.insert(QStringLiteral("text"), cs.text);
+            scripts.append(o);
+        }
+        root.insert(QStringLiteral("scripts"), scripts);
+    }
+
     const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
     if (!QDir().mkpath(QFileInfo(path).absolutePath()))
         return fail(QStringLiteral("Cannot create the autosave folder %1.")
@@ -166,6 +179,36 @@ bool readRecovery(const Project &project, RecoveryState *state, QString *error) 
         out.maps.append({stem, json});
     }
 
+    if (root.contains(QStringLiteral("scene"))) {
+        if (!root.value(QStringLiteral("scene")).isString())
+            return fail(QStringLiteral("The autosave copy has an invalid scene entry."));
+        const QString sceneJson = root.value(QStringLiteral("scene")).toString();
+        Scene probe;
+        QString sceneError;
+        if (!parseSceneJson(sceneJson, &probe, &sceneError))
+            return fail(QStringLiteral("The autosave copy has a broken scene: %1").arg(sceneError));
+        out.hasScene = true;
+        out.sceneJson = sceneJson;
+    }
+
+    const QJsonArray scripts = root.value(QStringLiteral("scripts")).toArray();
+    for (const QJsonValue &v : scripts) {
+        if (!v.isObject()) return fail(QStringLiteral("The autosave copy has an invalid script entry."));
+        const QJsonObject o = v.toObject();
+        CustomScript cs;
+        cs.id = o.value(QStringLiteral("id")).toString();
+        cs.text = o.value(QStringLiteral("text")).toString();
+        QString reason;
+        if (!isValidScriptId(cs.id, &reason) || !o.value(QStringLiteral("text")).isString())
+            return fail(QStringLiteral("The autosave copy has an invalid script entry: %1").arg(reason));
+        bool duplicate = false;
+        for (const CustomScript &existing : out.scripts)
+            if (existing.id == cs.id) duplicate = true;
+        if (duplicate)
+            return fail(QStringLiteral("The autosave copy lists script \"%1\" twice.").arg(cs.id));
+        out.scripts.append(cs);
+    }
+
     if (state) *state = out;
     return true;
 }
@@ -218,6 +261,34 @@ bool recoveryDiffersFromProject(const Project &project, const RecoveryState &sta
         QString disk;
         const bool read = !path.isEmpty() && readTextFile(path, &disk);
         if (!read || disk != m.json) changed << QStringLiteral("maps/%1").arg(m.stem);
+    }
+
+    if (state.hasScene) {
+        const QString path = sceneFilePath(project);
+        QString disk;
+        const bool read = !path.isEmpty() && readTextFile(path, &disk);
+        if (!read || disk != state.sceneJson) changed << QStringLiteral("objects.json");
+    }
+    if (state.hasScene || !state.scripts.isEmpty()) {
+        QSet<QString> kept;
+        for (const CustomScript &cs : state.scripts) {
+            kept.insert(cs.id);
+            const QString path = customScriptFilePath(project, cs.id);
+            QString disk;
+            const bool read = !path.isEmpty() && readTextFile(path, &disk);
+            if (!read || disk != cs.text) changed << QStringLiteral("scripts/%1").arg(cs.id);
+        }
+        // Scripts on disk that the unsaved state no longer has (deleted scripts).
+        const QString dir = customScriptDir(project);
+        if (!dir.isEmpty()) {
+            const QFileInfoList files =
+                QDir(dir).entryInfoList({QStringLiteral("*.es")}, QDir::Files, QDir::Name);
+            for (const QFileInfo &fi : files) {
+                const QString id = fi.fileName().chopped(3);
+                if (!isValidScriptId(id)) continue;
+                if (!kept.contains(id)) changed << QStringLiteral("scripts/%1").arg(id);
+            }
+        }
     }
 
     if (summary) *summary = changed.join(QStringLiteral(", "));

@@ -7,6 +7,7 @@
 #include <QVector>
 
 #include "bravoge/project/project.h"
+#include "bravoge/project/scene.h"
 
 namespace bravoge {
 
@@ -29,6 +30,11 @@ struct RecoveryState {
     QString spriteJson;
     QVector<QColor> palette;
     QVector<RecoveryMap> maps;
+    // Scene mode: the objects.json text plus every custom script, so unsaved
+    // scene and script edits survive a crash too.
+    bool hasScene = false;
+    QString sceneJson;
+    QVector<CustomScript> scripts;
 };
 
 /// Absolute path of .bravoge/recovery.json inside the project folder, or an

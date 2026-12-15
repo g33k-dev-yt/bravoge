@@ -97,10 +97,37 @@ QToolButton:hover { background: #242935; color: #F1EBDD; }
 QToolButton:checked { background: #2B3040; color: #F1EBDD; border-color: #4B5468; }
 QToolButton:focus { border: 2px solid #F2B66D; }
 QToolButton:disabled { color: #5B6474; }
-QToolButton[role="tool"] { font-weight: 600; }
+QToolButton[role="tool"] { font-weight: 600; padding: 6px 2px; font-size: 11px; }
+QToolButton[role="tool"]:checked { background: #2B3040; color: #F2B66D; border-color: #4B5468; }
+
+/* Dock headers and small print, PICO-8 style: chunky, letter-spaced captions. */
+QLabel[role="sectionTitle"] { color: #F2B66D; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+QLabel[role="dockTitle"] { color: #A7ADBA; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+QLabel[role="railTitle"] { color: #6B7286; font-size: 9px; font-weight: 700; letter-spacing: 1px; }
+QLabel[small="true"] { font-size: 11px; }
+QLabel[tone="error"] { color: #E57A72; font-size: 11px; }
+QLabel[role="prompt"] {
+    color: #B7F34C; font-family: "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
+    font-weight: 700; font-size: 14px;
+}
+QFrame[role="console"] { background: #12151B; border-top: 1px solid #2E3542; }
+QLineEdit#consoleInput {
+    background: #12151B; border: 1px solid #2E3542; border-radius: 2px; color: #F1EBDD;
+    padding: 5px 8px; font-family: "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
+    font-size: 12px;
+}
+QLineEdit#consoleInput:focus { border: 2px solid #F2B66D; }
+
+/* Play is the one accented action in the toolbar (Unity says Play, PICO-8 says run). */
+QPushButton[role="play"] { background: #2A3A22; border: 1px solid #B7F34C; color: #F1EBDD; font-weight: 600; }
+QPushButton[role="play"]:hover { background: #33482A; }
+QPushButton[role="play"]:disabled { background: #1B1F28; color: #6B7286; border-color: #2A2F3B; }
 
 QListWidget { background: #1B1F28; border: 1px solid #3C4356; border-radius: 4px; }
 QListWidget::item { padding: 9px 10px; border-bottom: 1px solid #262B36; }
+QListWidget#objectList::item, QListWidget#scriptList::item, QListWidget#objectScripts::item {
+    padding: 4px 6px;
+}
 QListWidget::item:hover { background: #242935; }
 QListWidget::item:selected { background: #33402A; color: #F1EBDD; }
 

@@ -34,12 +34,12 @@ namespace {
 // Exact product line required by the brief; \u2014 is the em dash.
 const char *kBaseTitle = "BravoGE \u2014 A Moron Bytes Game Studio Product";
 const char *kVersionNote =
-    "Version %1 - Stage 6: code, preview, sprites, maps, audio, autosave and .brv export.";
+    "Version %1 beta - Scene view, scripts, preview, sprites, maps, audio and .brv export.";
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
-    setMinimumSize(980, 620);
-    resize(1180, 760);
+    setMinimumSize(1100, 660);
+    resize(1360, 830);
 
     buildActions();
     buildLayout();

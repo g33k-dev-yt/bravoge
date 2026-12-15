@@ -18,6 +18,7 @@ add_library(bravoge_core STATIC
     project/assets.cpp
     project/package.cpp
     project/recovery.cpp
+    project/scene.cpp
     ui/theme.cpp
 )
 
@@ -28,10 +29,11 @@ target_include_directories(bravoge_core PUBLIC
 
 target_link_libraries(bravoge_core PUBLIC Qt6::Core Qt6::Gui Qt6::Widgets Qt6::ZlibPrivate)
 
-# Version 0.2.0: projects and saving (Stage 1), the EasyScript editor
-# (Stage 2), live preview in the real Bravo runtime (Stage 3), validation and
-# .brv export (Stage 4), sprite and palette editor (Stage 5) and the map
-# editor, WAV import and autosave/recovery (Stage 6).
+# Version 0.2.1-beta: the Unity + PICO-8 style workspace (tool rail, PROJECT /
+# ASSETS dock, Scene view at 4x, Inspector, bottom log + console), the scene and
+# script system (objects.json, scripts/*.es, drag a script onto an object) and
+# generated src/main.es, on top of 0.2.0's projects, editor, preview, export,
+# sprites, maps, audio and autosave/recovery.
 set(BRAVOGE_VERSION_LABEL "${PROJECT_VERSION}")
 
 target_compile_definitions(bravoge_core PUBLIC
@@ -52,6 +54,10 @@ add_library(bravoge_ui STATIC
     ui/easyscript_highlighter.cpp
     ui/about_dialog.cpp
     ui/log_panel.cpp
+    ui/pixel_icons.cpp
+    ui/scene_view.cpp
+    ui/project_panel.cpp
+    ui/inspector_panel.cpp
 )
 
 target_include_directories(bravoge_ui PUBLIC

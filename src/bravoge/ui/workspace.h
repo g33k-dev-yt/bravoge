@@ -7,37 +7,55 @@
 #include "bravoge/project/easyscript_lint.h"
 #include "bravoge/project/project.h"
 #include "bravoge/project/recovery.h"
+#include "bravoge/project/scene.h"
 
+class QLabel;
+class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
-class QLabel;
-class QToolButton;
 class QStackedWidget;
 class QTimer;
+class QToolButton;
 
 namespace bravoge {
 
-class CodeEditor;
-class LogPanel;
-class SpriteEditor;
-class MapEditor;
 class AudioPanel;
+class CodeEditor;
+class InspectorPanel;
+class LogPanel;
+class MapEditor;
+class ProjectPanel;
+class SceneView;
+class SpriteEditor;
 
-/// The project workspace: tool rail, the active tool page and the errors/log dock.
+/// The project workspace, laid out like a game editor: a toolbar on top
+/// (Save, Play, Stop, Export), an icon tool rail on the far left, the
+/// PROJECT / ASSETS dock (objects, script shelf, asset shortcuts), the centre
+/// stage (Scene view, Code, Sprites, Map, Audio), the INSPECTOR dock on the
+/// right and the Problems / Log dock with a PICO-8-style console prompt at
+/// the bottom.
 ///
-/// Code editing and preview are live. Preview runs the game with the real
-/// Bravo runtime (bravo.exe), never with a separate interpreter inside
-/// BravoGE. Sprites, maps, audio and .brv export are live too (Stages 4-6).
-/// Rooms, UI and 3D stay visible but disabled and labelled as planned.
+/// Two ways to write a game:
+///   * Plain script mode (no objects.json): src/main.es is hand-written in
+///     the Code tool, exactly as in 0.2.0.
+///   * Scene mode (objects.json exists, even with zero objects): objects are
+///     placed on the 160x120 screen (shown at exactly 4x = 640x480, the R36S
+///     screen), scripts are dragged onto them, and BravoGE GENERATES
+///     src/main.es from the scene (generateMainScript). Custom scripts live
+///     in scripts/<id>.es and are edited in the Code tool.
 ///
-/// Unsaved work (script, sprites, palette, the current map) is kept in memory
-/// and mirrored into .bravoge/recovery.json by autosave, never into the real
-/// project files, until the user saves.
+/// Preview always runs the real Bravo runtime (bravo.exe), never an
+/// interpreter inside BravoGE. Rooms, UI and 3D stay visible but disabled and
+/// labelled as planned.
+///
+/// Unsaved work (script, scene, custom scripts, sprites, palette, the current
+/// map) is kept in memory and mirrored into .bravoge/recovery.json by
+/// autosave, never into the real project files, until the user saves.
 class Workspace : public QWidget {
     Q_OBJECT
 
 public:
-    enum class Tool { Code, Sprites, Map, Audio };
+    enum class Tool { Scene, Code, Sprites, Map, Audio };
 
     explicit Workspace(QWidget *parent = nullptr);
     ~Workspace() override;
@@ -48,11 +66,13 @@ public:
     bool isDirty() const { return m_dirty; }
     void markSaved();
 
-    /// Loads `src/main.es` into the editor. Returns false and reports in the log
-    /// when the file cannot be read.
+    /// Loads src/main.es (plain mode) or the generated script (scene mode)
+    /// into the editor. Returns false and reports in the log when the file
+    /// cannot be read in plain mode.
     bool loadScript();
 
-    /// Current editor text, used by the save path.
+    /// What the save path writes to src/main.es: the editor text in plain
+    /// mode, the generated EasyScript in scene mode.
     QString scriptText() const;
 
     void goToLine(int line);
@@ -65,27 +85,53 @@ public:
     MapEditor *mapEditor() const { return m_mapEditor; }
     AudioPanel *audioPanel() const { return m_audioPanel; }
 
+    // --------------------------------------------------------- scene (0.2.1)
+    SceneView *sceneView() const { return m_sceneView; }
+    ProjectPanel *projectPanel() const { return m_projectPanel; }
+    InspectorPanel *inspectorPanel() const { return m_inspectorPanel; }
+
+    bool isSceneMode() const { return m_sceneMode; }
+    const Scene &scene() const { return m_scene; }
+    const QVector<CustomScript> &customScripts() const { return m_customScripts; }
+    int selectedObject() const { return m_selectedObjectId; }
+
+    /// Creates a custom script scripts/<id>.es (not yet on disk) and opens it
+    /// in the Code tool. Returns false and fills `error` when the id is not
+    /// valid, is a preset id, or already exists.
+    bool addCustomScript(const QString &id, const QString &text, QString *error = nullptr);
+    /// Opens an existing custom script in the Code tool. False if unknown.
+    bool openCustomScript(const QString &id);
+    /// Selects an object in all three panes (0 = none).
+    void selectObject(int id);
+
+    /// Runs one console line ("run", "stop", "save", "help", ...) and returns
+    /// the reply that was logged. Nothing here is simulated: each command
+    /// either does the real action or says it does not know the command.
+    QString runConsoleCommand(const QString &line);
+
     void selectTool(Tool tool);
     Tool currentTool() const { return m_tool; }
 
-    /// Saves unsaved sprite and map work (the script and manifest are saved by
-    /// the main window). Returns false and fills `error` on the first failure.
+    /// Saves unsaved sprite, map, scene and script work (src/main.es and the
+    /// manifest are saved by the main window). Returns false and fills `error`
+    /// on the first failure.
     bool saveAssets(QString *error);
 
     /// Shows the outcome of an export in the top bar.
-    void setExportStatus(const QString &text, const QString &toolTip = QString(),
-                         bool error = false, bool exported = false);
+    void setExportStatus(const QString &text, const QString &toolTip = QString(), bool error = false,
+                         bool exported = false);
 
     /// Writes the autosave recovery copy right now. Returns false when there
     /// is nothing unsaved or the copy could not be written.
     bool autosaveNow();
 
-    /// Replaces the in-memory script, sprites, palette and dirty maps with the
-    /// recovery copy. The project's files on disk stay untouched until Save.
+    /// Replaces the in-memory script, sprites, palette, dirty maps, scene and
+    /// custom scripts with the recovery copy. The project's files on disk stay
+    /// untouched until Save.
     void applyRecoveryState(const RecoveryState &state);
 
     /// Starts the preview in the real Bravo runtime, running the saved
-    /// `src/main.es` from the project folder. The main window saves first.
+    /// src/main.es from the project folder. The main window saves first.
     /// Returns false and explains in the Log when no runtime could be found or
     /// started. Does nothing while a preview is already running.
     bool startPreview();
@@ -122,11 +168,40 @@ private:
     };
 
     void buildUi();
+
+    // Header, buttons and dirty state
     void updateHeader();
     void updateSaveButton();
     void updateRunButtons();
     void updateToolButtons();
     void refreshDirty();
+
+    // Scene and script editing
+    void ingestRecoveryAssets(const RecoveryState &state, QStringList *restored);
+    void enterSceneMode(const QString &reason);
+    void syncSceneSprites();
+    void refreshSceneUi(bool rebuildInspector = true);
+    void refreshEditorContext();
+    void syncEditorToContext();
+    QString currentSourceForLint() const;
+    CustomScript *findCustomScript(const QString &id);
+    SceneObject *selectedObjectPtr();
+    void onObjectSelected(int id);
+    void onAddObject(double x, double y, const QString &scriptId);
+    void onRemoveObject(int id);
+    void onObjectMoved(int id, double x, double y);
+    void onObjectNameEdited(int id, const QString &name);
+    void onObjectSpriteEdited(int id, const QString &sprite);
+    void onObjectPositionEdited(int id, double x, double y);
+    void onObjectDrawSpriteEdited(int id, bool draw);
+    void onAttachScript(int objectId, const QString &scriptId);
+    void onDetachScript(int objectId, const QString &scriptId);
+    void onDeleteScript(const QString &id);
+    void onScriptActivated(const QString &scriptId);
+    void onNewScriptRequested();
+    void sceneEdited();
+
+    // Preview and checks
     void updatePreviewStatus();
     void refreshProblems();
     void runLint();
@@ -143,12 +218,22 @@ private:
     void handleStdoutLine(const QString &line);
 
     Project m_project;
-    bool m_dirty = false;       // script OR sprites OR palette OR the current map
-    bool m_scriptDirty = false;
-    bool m_loading = false;     // setPlainText while loading a project / recovery
+    bool m_dirty = false;          // script OR scene OR sprites OR palette OR the current map
+    bool m_scriptDirty = false;    // editor text (main in plain mode, or a custom/preset view)
+    bool m_sceneDirty = false;     // scene objects or custom scripts structure/text
+    bool m_loading = false;        // setPlainText while loading a project / recovery
     bool m_settingProject = false; // opening/clearing: never touch the recovery copy
     bool m_exportedOnce = false;
     Tool m_tool = Tool::Code;
+
+    // Scene mode state
+    bool m_sceneMode = false; // objects.json exists (even with zero objects)
+    Scene m_scene;
+    QVector<CustomScript> m_customScripts;
+    int m_selectedObjectId = 0;
+    QString m_editingCustom; // custom script open in the editor ("" = not editing one)
+    QString m_editingPreset; // preset shown read-only in the editor ("" = none)
+    QString m_lastLogReply;  // the reply of runConsoleCommand for the console
 
     QLabel *m_projectName = nullptr;
     QLabel *m_projectPath = nullptr;
@@ -163,10 +248,16 @@ private:
     SpriteEditor *m_spriteEditor = nullptr;
     MapEditor *m_mapEditor = nullptr;
     AudioPanel *m_audioPanel = nullptr;
+    SceneView *m_sceneView = nullptr;
+    ProjectPanel *m_projectPanel = nullptr;
+    InspectorPanel *m_inspectorPanel = nullptr;
+    QLineEdit *m_consoleInput = nullptr;
     QPushButton *m_saveButton = nullptr;
     QPushButton *m_runButton = nullptr;
     QPushButton *m_stopButton = nullptr;
     QPushButton *m_exportButton = nullptr;
+    QPushButton *m_showMainButton = nullptr;
+    QToolButton *m_sceneTool = nullptr;
     QToolButton *m_codeTool = nullptr;
     QToolButton *m_spriteTool = nullptr;
     QToolButton *m_mapTool = nullptr;

@@ -39,6 +39,9 @@ bravoge_add_test(test_assets)
 bravoge_add_test(test_export)
 # Autosave recovery copy: format, staleness check and cleanup.
 bravoge_add_test(test_recovery)
+# Scene objects, built-in script presets, custom scripts and the generated
+# src/main.es code.
+bravoge_add_test(test_scene)
 
 # The syntax highlighter lives in the UI library (QSyntaxHighlighter is QtGui),
 # so it links bravoge_ui like test_ui does.
@@ -62,6 +65,17 @@ add_dependencies(test_ui fake_bravo)
 target_compile_definitions(test_ui PRIVATE FAKE_BRAVO_PATH="$<TARGET_FILE:fake_bravo>")
 add_test(NAME test_ui COMMAND test_ui)
 set_tests_properties(test_ui PROPERTIES
+    ENVIRONMENT "${_bravoge_test_env}"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_qt_bin_dir}"
+)
+
+# Drives the 0.2.1 Scene mode through the real MainWindow offscreen: adding an
+# object or a script, the Inspector, the Scene view, presets, custom scripts,
+# saving, the console prompt and recovery.
+add_executable(test_scene_ui test_scene_ui.cpp)
+target_link_libraries(test_scene_ui PRIVATE bravoge_ui Qt6::Test Qt6::Widgets)
+add_test(NAME test_scene_ui COMMAND test_scene_ui)
+set_tests_properties(test_scene_ui PROPERTIES
     ENVIRONMENT "${_bravoge_test_env}"
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_qt_bin_dir}"
 )

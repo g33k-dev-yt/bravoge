@@ -20,6 +20,7 @@
 
 #include "bravoge/project/project.h"
 #include "bravoge/project/recent_projects.h"
+#include "bravoge/project/scene.h"
 #include "bravoge/project/template_writer.h"
 #include "bravoge/ui/theme.h"
 #include "ui/about_dialog.h"
@@ -162,7 +163,7 @@ int main(int argc, char **argv) {
     int failures = 0;
 
     MainWindow win;
-    win.resize(1180, 760);
+    win.resize(1360, 830);
     win.show();
     wait(200);
     if (!save(win, QDir(outDir).filePath(QStringLiteral("start.png")))) ++failures;
@@ -229,6 +230,49 @@ int main(int argc, char **argv) {
     wait(200);
     if (!save(win, QDir(outDir).filePath(QStringLiteral("audio.png")))) ++failures;
     workspace->selectTool(Workspace::Tool::Code);
+    wait(100);
+    if (!save(win, QDir(outDir).filePath(QStringLiteral("code.png")))) ++failures;
+
+    // 0.2.1: a scene project (objects.json + scripts/*.es) shown in the new
+    // Unity + PICO-8 style workspace. Built through the scene store, then
+    // opened through the normal open path.
+    {
+        const QString sceneFolder =
+            QDir(projectsDir.path()).filePath(Project::slugify(QStringLiteral("Tiny Garden Scene")));
+        ProjectStore::Result r =
+            ProjectStore::create(sceneFolder, QStringLiteral("Tiny Garden Scene"));
+        if (r.ok) {
+            Scene scene;
+            scene.addObject(QStringLiteral("hero"), QStringLiteral("hero"), 24, 44);
+            scene.attachScript(1, QStringLiteral("player"));
+            scene.attachScript(1, QStringLiteral("mover"));
+            scene.addObject(QStringLiteral("gem_1"), QStringLiteral("gem"), 72, 28);
+            scene.attachScript(2, QStringLiteral("coin"));
+            scene.addObject(QStringLiteral("enemy_1"), QStringLiteral("tile"), 108, 56);
+            scene.attachScript(3, QStringLiteral("enemy"));
+            scene.addObject(QStringLiteral("bouncer_1"), QStringLiteral("gem"), 120, 84);
+            scene.attachScript(4, QStringLiteral("bouncer"));
+            QString sErr;
+            saveScene(r.project, scene, &sErr);
+            saveCustomScripts(r.project,
+                              {{QStringLiteral("mover"), customScriptTemplate(QStringLiteral("mover"))}},
+                              &sErr);
+            ProjectStore::saveScript(
+                r.project,
+                generateMainScript(scene,
+                                   {{QStringLiteral("mover"),
+                                     customScriptTemplate(QStringLiteral("mover"))}}));
+            if (win.openProjectAt(sceneFolder)) {
+                auto *ws = win.findChild<Workspace *>();
+                if (ws) {
+                    ws->selectTool(Workspace::Tool::Scene);
+                    ws->selectObject(1);
+                    wait(400);
+                    if (!save(win, QDir(outDir).filePath(QStringLiteral("scene.png")))) ++failures;
+                }
+            }
+        }
+    }
 
     AboutDialog about;
     about.show();

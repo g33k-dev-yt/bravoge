@@ -95,7 +95,8 @@ void StartScreen::buildUi() {
         QStringLiteral("Preview is live: press F5 and BravoGE runs your game with the same "
                        "Bravo runtime that plays .brv packages. It finds bravo.exe next to "
                        "BravoGE, in C:\\Program Files\\Bravo or on PATH; set BRAVO_RUNTIME to "
-                       "use another copy. Sprites, maps, audio and .brv export (Ctrl+E) are "
+                       "use another copy. The Scene view places objects on the 160x120 screen and "
+                       "attaches scripts to them; sprites, maps, audio and .brv export (Ctrl+E) are "
                        "live too, and autosave keeps a recovery copy of unsaved work. Rooms, UI "
                        "and 3D are planned."),
         column);
@@ -205,11 +206,12 @@ void StartScreen::buildUi() {
     box->addSpacing(12);
 
     auto *footer = new QLabel(
-        QStringLiteral("Stage 6: create, open and save projects; edit src/main.es with live "
-                       "checks; draw sprites and the 16-colour palette; paint tile maps; import "
-                       "WAV sounds; run the game (F5) in the real Bravo runtime; export a checked "
-                       ".brv package (Ctrl+E) that standalone Bravo opens. Rooms, UI and 3D are "
-                       "planned."),
+        QStringLiteral("Beta 0.2.1: place objects on the 160x120 scene at 4x (640x480), drag "
+                       "scripts onto them and BravoGE generates src/main.es; or write it by hand "
+                       "with live checks; draw sprites and the 16-colour palette; paint tile maps; "
+                       "import WAV sounds; run the game (F5) in the real Bravo runtime; export a "
+                       "checked .brv package (Ctrl+E) that standalone Bravo opens. Rooms, UI and 3D "
+                       "are planned."),
         column);
     footer->setProperty("muted", true);
     footer->setWordWrap(true);
