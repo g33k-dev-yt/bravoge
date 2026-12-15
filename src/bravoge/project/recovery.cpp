@@ -1,0 +1,227 @@
+#include "bravoge/project/recovery.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+#include <QSaveFile>
+#include <QStringList>
+
+namespace bravoge {
+
+namespace {
+
+const char *kFormat = "bravoge-recovery";
+constexpr int kVersion = 1;
+const char *kFolder = ".bravoge";
+const char *kFileName = "recovery.json";
+
+QString paletteKey(const QVector<QColor> &colors) {
+    QStringList out;
+    for (const QColor &c : colors) out << c.name(QColor::HexRgb).toUpper();
+    return out.join(QLatin1Char(','));
+}
+
+bool readTextFile(const QString &path, QString *out) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return false;
+    *out = QString::fromUtf8(f.readAll());
+    return true;
+}
+
+bool readBytesFile(const QString &path, QByteArray *out) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return false;
+    *out = f.readAll();
+    return true;
+}
+
+} // namespace
+
+QString recoveryFilePath(const Project &project) {
+    if (!project.isOpen()) return QString();
+    return project.resolveInside(QStringLiteral("%1/%2").arg(QString::fromLatin1(kFolder),
+                                                             QString::fromLatin1(kFileName)));
+}
+
+bool recoveryExists(const Project &project) {
+    const QString path = recoveryFilePath(project);
+    return !path.isEmpty() && QFileInfo::exists(path);
+}
+
+bool writeRecovery(const Project &project, const RecoveryState &state, QString *error) {
+    auto fail = [&](const QString &message) {
+        if (error) *error = message;
+        return false;
+    };
+    const QString path = recoveryFilePath(project);
+    if (path.isEmpty()) return fail(QStringLiteral("There is no open project."));
+
+    QJsonObject root;
+    root.insert(QStringLiteral("format"), QString::fromLatin1(kFormat));
+    root.insert(QStringLiteral("version"), kVersion);
+    root.insert(QStringLiteral("project"), project.slug);
+    root.insert(QStringLiteral("saved_at"),
+                (state.savedAt.isValid() ? state.savedAt : QDateTime::currentDateTimeUtc())
+                    .toString(Qt::ISODate));
+    root.insert(QStringLiteral("script"), state.script);
+
+    QJsonArray palette;
+    for (const QColor &c : state.palette) palette.append(c.name(QColor::HexRgb).toUpper());
+    if (!palette.isEmpty()) root.insert(QStringLiteral("palette"), palette);
+
+    if (state.hasSprites) {
+        QJsonObject sprites;
+        sprites.insert(QStringLiteral("png"),
+                       QString::fromLatin1(state.spritePng.toBase64()));
+        sprites.insert(QStringLiteral("json"), state.spriteJson);
+        root.insert(QStringLiteral("sprites"), sprites);
+    }
+
+    QJsonArray maps;
+    for (const RecoveryMap &m : state.maps) {
+        QJsonObject o;
+        o.insert(QStringLiteral("stem"), m.stem);
+        o.insert(QStringLiteral("json"), m.json);
+        maps.append(o);
+    }
+    if (!maps.isEmpty()) root.insert(QStringLiteral("maps"), maps);
+
+    const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
+    if (!QDir().mkpath(QFileInfo(path).absolutePath()))
+        return fail(QStringLiteral("Cannot create the autosave folder %1.")
+                        .arg(QDir::toNativeSeparators(QFileInfo(path).absolutePath())));
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return fail(QStringLiteral("Cannot write the autosave copy: %1").arg(f.errorString()));
+    if (f.write(bytes) != bytes.size()) {
+        f.cancelWriting();
+        return fail(QStringLiteral("Writing the autosave copy was interrupted."));
+    }
+    if (!f.commit())
+        return fail(QStringLiteral("Cannot finish writing the autosave copy: %1").arg(f.errorString()));
+    return true;
+}
+
+bool readRecovery(const Project &project, RecoveryState *state, QString *error) {
+    auto fail = [&](const QString &message) {
+        if (error) *error = message;
+        return false;
+    };
+    const QString path = recoveryFilePath(project);
+    if (path.isEmpty()) return fail(QStringLiteral("There is no open project."));
+    QString text;
+    if (!readTextFile(path, &text))
+        return fail(QStringLiteral("There is no autosave copy for this project."));
+
+    QJsonParseError perr{};
+    const QJsonDocument doc = QJsonDocument::fromJson(text.toUtf8(), &perr);
+    if (perr.error != QJsonParseError::NoError || !doc.isObject())
+        return fail(QStringLiteral("The autosave copy is not valid JSON."));
+    const QJsonObject root = doc.object();
+    if (root.value(QStringLiteral("format")).toString() != QString::fromLatin1(kFormat))
+        return fail(QStringLiteral("The autosave copy has an unknown format."));
+    if (root.value(QStringLiteral("version")).toInt() != kVersion)
+        return fail(QStringLiteral("The autosave copy has an unsupported version."));
+
+    RecoveryState out;
+    out.savedAt = QDateTime::fromString(root.value(QStringLiteral("saved_at")).toString(),
+                                        Qt::ISODate);
+    if (!root.value(QStringLiteral("script")).isString())
+        return fail(QStringLiteral("The autosave copy has no script text."));
+    out.script = root.value(QStringLiteral("script")).toString();
+
+    const QJsonArray palette = root.value(QStringLiteral("palette")).toArray();
+    for (const QJsonValue &v : palette) {
+        const QColor c(v.toString());
+        if (!c.isValid())
+            return fail(QStringLiteral("The autosave copy has an invalid palette colour."));
+        out.palette.append(c);
+    }
+
+    if (root.contains(QStringLiteral("sprites"))) {
+        if (!root.value(QStringLiteral("sprites")).isObject())
+            return fail(QStringLiteral("The autosave copy has an invalid sprites entry."));
+        const QJsonObject sprites = root.value(QStringLiteral("sprites")).toObject();
+        const QByteArray png = QByteArray::fromBase64(
+            sprites.value(QStringLiteral("png")).toString().toLatin1());
+        if (png.isEmpty() || !sprites.value(QStringLiteral("json")).isString())
+            return fail(QStringLiteral("The autosave copy has an incomplete sprite sheet."));
+        out.hasSprites = true;
+        out.spritePng = png;
+        out.spriteJson = sprites.value(QStringLiteral("json")).toString();
+    }
+
+    const QJsonArray maps = root.value(QStringLiteral("maps")).toArray();
+    for (const QJsonValue &v : maps) {
+        if (!v.isObject()) return fail(QStringLiteral("The autosave copy has an invalid map entry."));
+        const QJsonObject o = v.toObject();
+        const QString stem = o.value(QStringLiteral("stem")).toString();
+        const QString json = o.value(QStringLiteral("json")).toString();
+        if (stem.isEmpty() || json.isEmpty())
+            return fail(QStringLiteral("The autosave copy has an incomplete map entry."));
+        out.maps.append({stem, json});
+    }
+
+    if (state) *state = out;
+    return true;
+}
+
+bool removeRecovery(const Project &project) {
+    const QString path = recoveryFilePath(project);
+    if (path.isEmpty() || !QFileInfo::exists(path)) return true;
+    bool ok = QFile::remove(path);
+    // Leave no empty .bravoge folder behind once the recovery copy is gone.
+    const QDir folder = QFileInfo(path).absoluteDir();
+    if (ok && folder.exists() && folder.entryList(QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot).isEmpty())
+        QDir().rmdir(folder.absolutePath());
+    return ok;
+}
+
+bool recoveryDiffersFromProject(const Project &project, const RecoveryState &state,
+                                QString *summary, QString *error) {
+    auto fail = [&](const QString &message) {
+        if (error) *error = message;
+        return false;
+    };
+    if (!project.isOpen()) return fail(QStringLiteral("There is no open project."));
+
+    QStringList changed;
+
+    QString script;
+    if (!readTextFile(project.entryAbsolutePath(), &script)) script.clear();
+    if (script != state.script) changed << QStringLiteral("src/main.es");
+
+    if (!state.palette.isEmpty()) {
+        QString paletteError;
+        const Palette disk = Palette::load(project.paletteAbsolutePath(), &paletteError);
+        if (disk.colors.isEmpty() || paletteKey(disk.colors) != paletteKey(state.palette))
+            changed << QStringLiteral("palette");
+    }
+
+    if (state.hasSprites) {
+        const QString pngPath = project.resolveInside(QStringLiteral("assets/sprites.png"));
+        const QString jsonPath = project.resolveInside(QStringLiteral("assets/sprites.json"));
+        QByteArray diskPng;
+        QString diskJson;
+        const bool pngRead = !pngPath.isEmpty() && readBytesFile(pngPath, &diskPng);
+        const bool jsonRead = !jsonPath.isEmpty() && readTextFile(jsonPath, &diskJson);
+        if (!pngRead || diskPng != state.spritePng || !jsonRead || diskJson != state.spriteJson)
+            changed << QStringLiteral("sprites");
+    }
+
+    for (const RecoveryMap &m : state.maps) {
+        const QString path = project.resolveInside(QStringLiteral("assets/maps/%1.json").arg(m.stem));
+        QString disk;
+        const bool read = !path.isEmpty() && readTextFile(path, &disk);
+        if (!read || disk != m.json) changed << QStringLiteral("maps/%1").arg(m.stem);
+    }
+
+    if (summary) *summary = changed.join(QStringLiteral(", "));
+    return !changed.isEmpty();
+}
+
+} // namespace bravoge

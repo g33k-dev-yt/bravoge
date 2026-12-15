@@ -6,27 +6,39 @@
 
 #include "bravoge/project/easyscript_lint.h"
 #include "bravoge/project/project.h"
+#include "bravoge/project/recovery.h"
 
 class QPlainTextEdit;
 class QPushButton;
 class QLabel;
 class QToolButton;
+class QStackedWidget;
+class QTimer;
 
 namespace bravoge {
 
 class CodeEditor;
 class LogPanel;
+class SpriteEditor;
+class MapEditor;
+class AudioPanel;
 
-/// The project workspace: tool rail, code area and the errors/log dock.
+/// The project workspace: tool rail, the active tool page and the errors/log dock.
 ///
 /// Code editing and preview are live. Preview runs the game with the real
 /// Bravo runtime (bravo.exe), never with a separate interpreter inside
-/// BravoGE. Sprites, map, audio, rooms, UI and 3D are visible but disabled and
-/// labelled as planned, and Export stays disabled until Stage 4.
+/// BravoGE. Sprites, maps, audio and .brv export are live too (Stages 4-6).
+/// Rooms, UI and 3D stay visible but disabled and labelled as planned.
+///
+/// Unsaved work (script, sprites, palette, the current map) is kept in memory
+/// and mirrored into .bravoge/recovery.json by autosave, never into the real
+/// project files, until the user saves.
 class Workspace : public QWidget {
     Q_OBJECT
 
 public:
+    enum class Tool { Code, Sprites, Map, Audio };
+
     explicit Workspace(QWidget *parent = nullptr);
     ~Workspace() override;
 
@@ -48,6 +60,30 @@ public:
 
     LogPanel *logPanel() const { return m_log; }
 
+    // ------------------------------------------------------ Stages 4-6 tools
+    SpriteEditor *spriteEditor() const { return m_spriteEditor; }
+    MapEditor *mapEditor() const { return m_mapEditor; }
+    AudioPanel *audioPanel() const { return m_audioPanel; }
+
+    void selectTool(Tool tool);
+    Tool currentTool() const { return m_tool; }
+
+    /// Saves unsaved sprite and map work (the script and manifest are saved by
+    /// the main window). Returns false and fills `error` on the first failure.
+    bool saveAssets(QString *error);
+
+    /// Shows the outcome of an export in the top bar.
+    void setExportStatus(const QString &text, const QString &toolTip = QString(),
+                         bool error = false, bool exported = false);
+
+    /// Writes the autosave recovery copy right now. Returns false when there
+    /// is nothing unsaved or the copy could not be written.
+    bool autosaveNow();
+
+    /// Replaces the in-memory script, sprites, palette and dirty maps with the
+    /// recovery copy. The project's files on disk stay untouched until Save.
+    void applyRecoveryState(const RecoveryState &state);
+
     /// Starts the preview in the real Bravo runtime, running the saved
     /// `src/main.es` from the project folder. The main window saves first.
     /// Returns false and explains in the Log when no runtime could be found or
@@ -68,6 +104,7 @@ signals:
     void saveRequested();
     void runRequested();
     void stopRequested();
+    void exportRequested();
     void dirtyChanged(bool dirty);
     /// Emitted whenever the preview process starts, stops or changes state, so
     /// the main window can enable or disable its Run and Stop actions.
@@ -88,6 +125,8 @@ private:
     void updateHeader();
     void updateSaveButton();
     void updateRunButtons();
+    void updateToolButtons();
+    void refreshDirty();
     void updatePreviewStatus();
     void refreshProblems();
     void runLint();
@@ -104,7 +143,12 @@ private:
     void handleStdoutLine(const QString &line);
 
     Project m_project;
-    bool m_dirty = false;
+    bool m_dirty = false;       // script OR sprites OR palette OR the current map
+    bool m_scriptDirty = false;
+    bool m_loading = false;     // setPlainText while loading a project / recovery
+    bool m_settingProject = false; // opening/clearing: never touch the recovery copy
+    bool m_exportedOnce = false;
+    Tool m_tool = Tool::Code;
 
     QLabel *m_projectName = nullptr;
     QLabel *m_projectPath = nullptr;
@@ -112,12 +156,22 @@ private:
     QLabel *m_cursorLabel = nullptr;
     QLabel *m_lintSummary = nullptr;
     QLabel *m_previewStatus = nullptr;
+    QLabel *m_exportStatus = nullptr;
+    QStackedWidget *m_toolStack = nullptr;
     CodeEditor *m_editor = nullptr;
     LogPanel *m_log = nullptr;
+    SpriteEditor *m_spriteEditor = nullptr;
+    MapEditor *m_mapEditor = nullptr;
+    AudioPanel *m_audioPanel = nullptr;
     QPushButton *m_saveButton = nullptr;
     QPushButton *m_runButton = nullptr;
     QPushButton *m_stopButton = nullptr;
+    QPushButton *m_exportButton = nullptr;
     QToolButton *m_codeTool = nullptr;
+    QToolButton *m_spriteTool = nullptr;
+    QToolButton *m_mapTool = nullptr;
+    QToolButton *m_audioTool = nullptr;
+    QTimer *m_autosaveTimer = nullptr;
 
     // Live checks and runtime output are kept apart: editing clears the
     // runtime's findings because they describe an older version of the script.

@@ -14,6 +14,7 @@ namespace {
 // because the Bravo lexer treats non-ASCII bytes as an error.
 const char *kStarterScript =
     "# Bravo - starter game. Press F5 in BravoGE to run it in the Bravo runtime.\n"
+    "# The hero and gem come from assets/sprites.png (Sprites tool on the left).\n"
     "\n"
     "let player_x = 72\n"
     "let player_y = 52\n"
@@ -44,7 +45,8 @@ const char *kStarterScript =
     "\n"
     "function draw() {\n"
     "    clear(0)\n"
-    "    rect(player_x, player_y, 8, 8, 2)\n"
+    "    sprite(\"gem\", 20, 52)\n"
+    "    sprite(\"hero\", player_x, player_y)\n"
     "    text(4, 4, \"HELLO BRAVO\", 1)\n"
     "}\n";
 
@@ -53,8 +55,9 @@ const char *kStarterScript =
 QString starterScript() { return QString::fromUtf8(kStarterScript); }
 
 QStringList defaultDirectories() {
-    return {QStringLiteral("src"), QStringLiteral("assets"), QStringLiteral("assets/sprites"),
-            QStringLiteral("exports")};
+    return {QStringLiteral("src"),          QStringLiteral("assets"),
+            QStringLiteral("assets/sprites"), QStringLiteral("assets/maps"),
+            QStringLiteral("assets/audio"), QStringLiteral("exports")};
 }
 
 QVector<File> defaultTemplate(const QString &name, const QString &slug) {
@@ -103,10 +106,14 @@ QVector<File> defaultTemplate(const QString &name, const QString &slug) {
             "\n"
             "  src/main.es           game code (EasyScript)\n"
             "  assets/palette.json   project palette (16 colours, up to 256)\n"
-            "  assets/sprites/       sprite art\n"
-            "  exports/              finished .brv packages\n"
+            "  assets/sprites.png    sprite sheet (8-bit indexed PNG, 256-colour slots)\n"
+            "  assets/sprites.json   sprite names and rectangles on the sheet\n"
+            "  assets/maps/          tile maps (*.json, one map per file)\n"
+            "  assets/audio/         WAV sounds (play(\"assets/audio/<name>\"))\n"
+            "  exports/              finished .brv packages (Export in BravoGE)\n"
             "\n"
-            "bravo.project.json describes the project - you do not need to edit it by hand.\n")
+            "bravo.project.json describes the project - you do not need to edit it by hand.\n"
+            "The same project runs in Bravo's development mode: bravo <project folder>.\n")
             .arg(name);
     files.push_back({QStringLiteral("README.md"), readme});
 

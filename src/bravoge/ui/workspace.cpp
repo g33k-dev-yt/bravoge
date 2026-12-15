@@ -1,11 +1,17 @@
 #include "ui/workspace.h"
 
+#include "bravoge/project/assets.h"
 #include "bravoge/project/easyscript_lint.h"
 #include "bravoge/project/preview.h"
+#include "bravoge/project/recovery.h"
 #include "bravoge/ui/theme.h"
+#include "ui/audio_panel.h"
 #include "ui/easyscript_highlighter.h"
 #include "ui/log_panel.h"
+#include "ui/map_editor.h"
+#include "ui/sprite_editor.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QFrame>
@@ -16,6 +22,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QStyle>
 #include <QTextBlock>
 #include <QTimer>
@@ -300,7 +307,30 @@ void CodeEditor::paintLineNumbers(QPaintEvent *event) {
 
 Workspace::Workspace(QWidget *parent) : QWidget(parent) {
     m_preview = new QProcess(this);
+    m_autosaveTimer = new QTimer(this);
+    m_autosaveTimer->setInterval(20000); // periodic while there is unsaved work
     buildUi();
+
+    auto logLine = [this](const QString &text, bool error) {
+        if (error)
+            m_log->addError(text);
+        else
+            m_log->addInfo(text);
+    };
+    connect(m_autosaveTimer, &QTimer::timeout, this, [this] { autosaveNow(); });
+
+    // Sprites, palette, maps and audio report through the same Log as the
+    // script, and every unsaved change funnels into one dirty state.
+    connect(m_spriteEditor, &SpriteEditor::dirtyChanged, this, [this](bool) { refreshDirty(); });
+    connect(m_mapEditor, &MapEditor::dirtyChanged, this, [this](bool) { refreshDirty(); });
+    connect(m_spriteEditor, &SpriteEditor::documentChanged, this, [this] {
+        m_mapEditor->syncSprites(m_spriteEditor->document(), m_spriteEditor->palette());
+    });
+    connect(m_spriteEditor, &SpriteEditor::saveRequested, this, &Workspace::saveRequested);
+    connect(m_mapEditor, &MapEditor::saveRequested, this, &Workspace::saveRequested);
+    connect(m_spriteEditor, &SpriteEditor::logMessage, this, logLine);
+    connect(m_mapEditor, &MapEditor::logMessage, this, logLine);
+    connect(m_audioPanel, &AudioPanel::logMessage, this, logLine);
 
     connect(m_preview, &QProcess::started, this, &Workspace::onPreviewStarted);
     connect(m_preview, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
@@ -339,28 +369,31 @@ void Workspace::buildUi() {
     barLayout->addWidget(titlePart);
     barLayout->addStretch(1);
 
-    // Preview is live (Stage 3): this label says what the Bravo runtime is
-    // doing right now, in words. Export stays disabled and keeps a visible
-    // "planned" note next to it, so state is never carried by colour or a
-    // tooltip alone.
+    // Preview and export are live (Stages 3-4): these labels say what the
+    // Bravo runtime and the exporter did last, in words. No state is carried
+    // by a tooltip or a colour alone.
     m_previewStatus = new QLabel(QStringLiteral("Preview: not started (F5)"), bar);
     m_previewStatus->setProperty("muted", true);
     m_previewStatus->setObjectName(QStringLiteral("previewStatus"));
     barLayout->addWidget(m_previewStatus);
 
-    auto *plannedNote = new QLabel(QStringLiteral("Export: planned"), bar);
-    plannedNote->setProperty("muted", true);
-    plannedNote->setObjectName(QStringLiteral("plannedNote"));
-    barLayout->addWidget(plannedNote);
+    m_exportStatus = new QLabel(QStringLiteral("Export: not built yet"), bar);
+    m_exportStatus->setProperty("muted", true);
+    m_exportStatus->setObjectName(QStringLiteral("exportStatus"));
+    m_exportStatus->setToolTip(
+        QStringLiteral("No .brv package has been built for this project yet."));
+    barLayout->addWidget(m_exportStatus);
 
     m_saveButton = new QPushButton(QStringLiteral("Save"), bar);
     m_saveButton->setProperty("role", "primary");
     m_saveButton->setObjectName(QStringLiteral("saveButton"));
     // Ctrl+S belongs to the window-wide QAction; putting the same shortcut on
     // the button too would make Qt treat it as an ambiguous shortcut.
-    m_saveButton->setToolTip(QStringLiteral("Save the script and the project (Ctrl+S)"));
+    m_saveButton->setToolTip(
+        QStringLiteral("Save the script, sprites, maps and the project (Ctrl+S)"));
     m_saveButton->setAccessibleDescription(
-        QStringLiteral("Writes src/main.es, assets/palette.json and bravo.project.json"));
+        QStringLiteral("Writes src/main.es, assets/palette.json, assets/sprites.png, "
+                       "assets/sprites.json, assets/maps/*.json and bravo.project.json"));
     m_saveButton->setEnabled(false); // nothing to save until the user edits
     connect(m_saveButton, &QPushButton::clicked, this, &Workspace::saveRequested);
     barLayout->addWidget(m_saveButton);
@@ -384,13 +417,16 @@ void Workspace::buildUi() {
     connect(m_stopButton, &QPushButton::clicked, this, &Workspace::stopRequested);
     barLayout->addWidget(m_stopButton);
 
-    auto *exportButton = new QPushButton(QStringLiteral("Export"), bar);
-    exportButton->setObjectName(QStringLiteral("exportButton"));
-    exportButton->setEnabled(false);
-    exportButton->setToolTip(
-        QStringLiteral("Planned - validation and .brv export (Stage 4)."));
-    exportButton->setAccessibleDescription(QStringLiteral("Planned feature, not available yet"));
-    barLayout->addWidget(exportButton);
+    m_exportButton = new QPushButton(QStringLiteral("Export"), bar);
+    m_exportButton->setObjectName(QStringLiteral("exportButton"));
+    m_exportButton->setEnabled(false); // no project open yet
+    m_exportButton->setToolTip(
+        QStringLiteral("Check the project and build the .brv package (Ctrl+E)"));
+    m_exportButton->setAccessibleDescription(
+        QStringLiteral("Validates the script, assets and limits, then writes the .brv game "
+                       "package into the project's exports folder"));
+    connect(m_exportButton, &QPushButton::clicked, this, &Workspace::exportRequested);
+    barLayout->addWidget(m_exportButton);
 
     root->addWidget(bar);
 
@@ -412,19 +448,42 @@ void Workspace::buildUi() {
     railLayout->addWidget(railTitle);
     railLayout->addSpacing(6);
 
-    m_codeTool = new QToolButton(rail);
-    m_codeTool->setObjectName(QStringLiteral("codeTool"));
-    m_codeTool->setText(QStringLiteral("Code"));
-    m_codeTool->setProperty("role", "tool");
-    m_codeTool->setCheckable(true);
-    m_codeTool->setAutoExclusive(true); // a tool stays selected; clicking it again does not uncheck it
+    // Every tool is a checkable button that stays selected; clicking the active
+    // one again does not uncheck it. Only the tools on this rail switch pages.
+    auto makeTool = [rail, railLayout](const QString &text, const QString &name,
+                                       const QString &tip, const QString &description) {
+        auto *b = new QToolButton(rail);
+        b->setObjectName(name);
+        b->setText(text);
+        b->setProperty("role", "tool");
+        b->setCheckable(true);
+        b->setAutoExclusive(true);
+        b->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        b->setToolTip(tip);
+        b->setAccessibleName(text);
+        b->setAccessibleDescription(description);
+        railLayout->addWidget(b);
+        return b;
+    };
+    m_codeTool = makeTool(QStringLiteral("Code"), QStringLiteral("codeTool"),
+                          QStringLiteral("EasyScript editor: src/main.es"),
+                          QStringLiteral("Edit the game script and read live checks and runtime errors"));
     m_codeTool->setChecked(true);
-    m_codeTool->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    m_codeTool->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    m_codeTool->setToolTip(QStringLiteral("EasyScript editor: src/main.es"));
-    m_codeTool->setAccessibleName(QStringLiteral("Code"));
-    m_codeTool->setAccessibleDescription(QStringLiteral("The only active tool in Stage 1"));
-    railLayout->addWidget(m_codeTool);
+    connect(m_codeTool, &QToolButton::clicked, this, [this] { selectTool(Tool::Code); });
+    m_spriteTool = makeTool(
+        QStringLiteral("Sprites"), QStringLiteral("spriteTool"),
+        QStringLiteral("Sprite and palette editor: assets/sprites.png + assets/sprites.json"),
+        QStringLiteral("Draw sprites on the sheet and edit the project palette"));
+    connect(m_spriteTool, &QToolButton::clicked, this, [this] { selectTool(Tool::Sprites); });
+    m_mapTool = makeTool(QStringLiteral("Map"), QStringLiteral("mapTool"),
+                         QStringLiteral("Tile map editor: assets/maps/*.json"),
+                         QStringLiteral("Paint tile maps, preview the whole map and pick tiles from the sheet"));
+    connect(m_mapTool, &QToolButton::clicked, this, [this] { selectTool(Tool::Map); });
+    m_audioTool = makeTool(QStringLiteral("Audio"), QStringLiteral("audioTool"),
+                           QStringLiteral("WAV import and sound ids: assets/audio/*.wav"),
+                           QStringLiteral("Import WAV files and see the play() id of every sound"));
+    connect(m_audioTool, &QToolButton::clicked, this, [this] { selectTool(Tool::Audio); });
 
     auto *plannedLabel = new QLabel(QStringLiteral("PLANNED"), rail);
     plannedLabel->setProperty("muted", true);
@@ -437,9 +496,6 @@ void Workspace::buildUi() {
         const char *stage;
     };
     const PlannedTool planned[] = {
-        {"Sprites", "stage 5 - sprite and palette editor"},
-        {"Map", "stage 6 - 8x8 tile map editor"},
-        {"Audio", "stage 6 - WAV import and sound slots"},
         {"Rooms", "later - multiple game screens"},
         {"UI", "later - menus and HUD"},
         {"3D", "later - the first version is 2D"},
@@ -457,8 +513,9 @@ void Workspace::buildUi() {
     railLayout->addStretch(1);
 
     auto *stage = new QLabel(
-        QStringLiteral("Stage 3: projects, code editing and preview (F5) are live.\n"
-                       "Sprites, maps, audio and export are planned."),
+        QStringLiteral("Stage 6: code, preview (F5), sprites, maps, audio and .brv export are "
+                       "live.\nAutosave keeps a recovery copy of unsaved work.\nRooms, UI and "
+                       "3D are planned."),
         rail);
     stage->setProperty("muted", true);
     stage->setWordWrap(true);
@@ -470,7 +527,10 @@ void Workspace::buildUi() {
     auto *splitter = new QSplitter(Qt::Vertical, body);
     splitter->setChildrenCollapsible(false);
 
-    auto *centre = new QWidget(splitter);
+    m_toolStack = new QStackedWidget(splitter);
+    m_toolStack->setObjectName(QStringLiteral("toolStack"));
+
+    auto *centre = new QWidget(m_toolStack);
     auto *centreLayout = new QVBoxLayout(centre);
     centreLayout->setContentsMargins(0, 0, 0, 0);
     centreLayout->setSpacing(0);
@@ -513,11 +573,10 @@ void Workspace::buildUi() {
     updateCursorLabel();
 
     connect(m_editor, &QPlainTextEdit::textChanged, this, [this] {
-        if (!m_project.isOpen()) return;
-        if (!m_dirty) {
-            m_dirty = true;
-            updateSaveButton();
-            emit dirtyChanged(true);
+        if (!m_project.isOpen() || m_loading) return;
+        if (!m_scriptDirty) {
+            m_scriptDirty = true;
+            refreshDirty();
         }
         // Findings from the Bravo runtime describe the text that ran; once the
         // text changes they are out of date, so drop them and let the live
@@ -563,7 +622,21 @@ void Workspace::buildUi() {
     dockLayout->addWidget(m_log, 1);
     connect(m_log, &LogPanel::diagnosticActivated, this, &Workspace::goToLine);
 
-    splitter->addWidget(centre);
+    // The stacked pages above the dock: Code, Sprites, Map and Audio. Only the
+    // active page is visible; the dock stays in place for every tool.
+    m_toolStack->addWidget(centre);
+    m_spriteEditor = new SpriteEditor(m_toolStack);
+    m_spriteEditor->setObjectName(QStringLiteral("spriteEditorPage"));
+    m_toolStack->addWidget(m_spriteEditor);
+    m_mapEditor = new MapEditor(m_toolStack);
+    m_mapEditor->setObjectName(QStringLiteral("mapEditorPage"));
+    m_toolStack->addWidget(m_mapEditor);
+    m_audioPanel = new AudioPanel(m_toolStack);
+    m_audioPanel->setObjectName(QStringLiteral("audioPanelPage"));
+    m_toolStack->addWidget(m_audioPanel);
+    m_toolStack->setCurrentIndex(0);
+
+    splitter->addWidget(m_toolStack);
     splitter->addWidget(dock);
     splitter->setStretchFactor(0, 3);
     splitter->setStretchFactor(1, 1);
@@ -576,26 +649,76 @@ void Workspace::buildUi() {
 void Workspace::setProject(const Project &project) {
     shutdownPreview();
     resetPreviewState();
+    m_settingProject = true;
     m_project = project;
+    m_tool = Tool::Code;
+    m_exportedOnce = false;
+    if (m_autosaveTimer) m_autosaveTimer->stop();
     updateHeader();
-    loadScript();
+
+    loadScript(); // sets m_scriptDirty = false and lints the script
+
+    // Sprites and palette first: the map editor's tile picker is built from
+    // them. m_loading keeps the panel signals from arming autosave too early.
+    m_loading = true;
+    QString error;
+    if (!m_spriteEditor->setProject(project, &error) && !error.isEmpty())
+        m_log->addError(QStringLiteral("Sprites: ") + error);
+    if (!m_mapEditor->setProject(project, m_spriteEditor->document(),
+                                 m_spriteEditor->palette(), &error) &&
+        !error.isEmpty())
+        m_log->addError(QStringLiteral("Maps: ") + error);
+    m_audioPanel->setProject(project);
+    m_loading = false;
+
+    selectTool(Tool::Code);
+    m_exportStatus->setText(QStringLiteral("Export: not built yet"));
+    m_exportStatus->setToolTip(
+        QStringLiteral("No .brv package has been built for this project yet."));
+    m_exportStatus->setProperty("muted", true);
+    m_exportStatus->setProperty("preview", QString());
+    m_exportStatus->style()->unpolish(m_exportStatus);
+    m_exportStatus->style()->polish(m_exportStatus);
+
     m_dirty = false;
-    updateSaveButton();
+    // refreshDirty() must still see m_settingProject: with nothing unsaved it
+    // removes a stale recovery copy, but the copy of a project that is only
+    // being opened has to survive until MainWindow has offered it to the user.
+    refreshDirty();
+    m_settingProject = false;
     updateRunButtons();
     updatePreviewStatus();
-    emit dirtyChanged(false);
+    emit dirtyChanged(m_dirty);
 }
 
 void Workspace::clearProject() {
     shutdownPreview();
     resetPreviewState();
+    m_settingProject = true;
+    if (m_autosaveTimer) m_autosaveTimer->stop();
     m_project = Project();
+    m_loading = true;
     m_editor->clear();
+    m_loading = false;
+    m_scriptDirty = false;
+    m_exportedOnce = false;
     m_lintDiagnostics.clear();
     m_log->setDiagnostics({});
     m_lintSummary->clear();
+    m_spriteEditor->clear();
+    m_mapEditor->clear();
+    m_audioPanel->clear();
     updateHeader();
+    selectTool(Tool::Code);
+    m_exportStatus->setText(QStringLiteral("Export: not built yet"));
+    m_exportStatus->setToolTip(
+        QStringLiteral("No .brv package has been built for this project yet."));
+    m_exportStatus->setProperty("muted", true);
+    m_exportStatus->setProperty("preview", QString());
+    m_exportStatus->style()->unpolish(m_exportStatus);
+    m_exportStatus->style()->polish(m_exportStatus);
     m_dirty = false;
+    m_settingProject = false;
     updateSaveButton();
     updateRunButtons();
     updatePreviewStatus();
@@ -604,6 +727,164 @@ void Workspace::clearProject() {
 
 void Workspace::updateSaveButton() {
     if (m_saveButton) m_saveButton->setEnabled(m_project.isOpen() && m_dirty);
+    if (m_exportButton) m_exportButton->setEnabled(m_project.isOpen());
+}
+
+void Workspace::refreshDirty() {
+    bool now = false;
+    if (m_project.isOpen())
+        now = m_scriptDirty || m_spriteEditor->isDirty() || m_mapEditor->isDirty();
+    const bool changed = now != m_dirty;
+    m_dirty = now;
+    updateSaveButton();
+
+    if (m_dirty) {
+        if (!m_loading && !m_settingProject && m_autosaveTimer && !m_autosaveTimer->isActive())
+            m_autosaveTimer->start();
+        if (changed && m_exportedOnce && !m_loading && !m_settingProject) {
+            m_exportedOnce = false;
+            setExportStatus(QStringLiteral("Export out of date - export again (Ctrl+E)"),
+                            QStringLiteral("The project changed after the last export. Export "
+                                           "again to update the .brv package."),
+                            false, false);
+        }
+    } else {
+        if (m_autosaveTimer) m_autosaveTimer->stop();
+        // Nothing unsaved any more: the recovery copy is stale and is removed.
+        if (m_project.isOpen() && !m_settingProject && !m_loading) removeRecovery(m_project);
+    }
+
+    if (changed) emit dirtyChanged(m_dirty);
+}
+
+void Workspace::selectTool(Tool tool) {
+    m_tool = tool;
+    if (m_toolStack) {
+        int index = 0;
+        switch (tool) {
+        case Tool::Code: index = 0; break;
+        case Tool::Sprites: index = 1; break;
+        case Tool::Map: index = 2; break;
+        case Tool::Audio: index = 3; break;
+        }
+        m_toolStack->setCurrentIndex(index);
+    }
+    updateToolButtons();
+}
+
+void Workspace::updateToolButtons() {
+    if (m_codeTool) m_codeTool->setChecked(m_tool == Tool::Code);
+    if (m_spriteTool) m_spriteTool->setChecked(m_tool == Tool::Sprites);
+    if (m_mapTool) m_mapTool->setChecked(m_tool == Tool::Map);
+    if (m_audioTool) m_audioTool->setChecked(m_tool == Tool::Audio);
+}
+
+void Workspace::setExportStatus(const QString &text, const QString &toolTip, bool error,
+                                bool exported) {
+    if (!m_exportStatus) return;
+    // Only a successful export makes the package on disk current; a refusal,
+    // a failure or the "out of date" note all leave nothing current to keep.
+    m_exportedOnce = exported;
+    m_exportStatus->setText(text);
+    m_exportStatus->setToolTip(toolTip);
+    m_exportStatus->setProperty("muted", !error);
+    m_exportStatus->setProperty("preview", error ? QStringLiteral("error") : QString());
+    m_exportStatus->style()->unpolish(m_exportStatus);
+    m_exportStatus->style()->polish(m_exportStatus);
+}
+
+bool Workspace::saveAssets(QString *error) {
+    auto fail = [&](const QString &message) {
+        if (error) *error = message;
+        return false;
+    };
+    if (!m_project.isOpen()) return fail(QStringLiteral("There is no open project."));
+
+    if (m_spriteEditor->hasDocument() && m_spriteEditor->isDirty()) {
+        QString err;
+        if (!m_spriteEditor->save(&err))
+            return fail(err.isEmpty() ? QStringLiteral("The sprite sheet could not be saved.")
+                                      : err);
+    }
+    if (m_mapEditor->hasMap() && m_mapEditor->isDirty()) {
+        QString err;
+        if (!m_mapEditor->save(&err))
+            return fail(err.isEmpty() ? QStringLiteral("The map could not be saved.") : err);
+    }
+    refreshDirty();
+    return true;
+}
+
+bool Workspace::autosaveNow() {
+    if (!m_project.isOpen() || !m_dirty) return false;
+
+    RecoveryState state;
+    state.savedAt = QDateTime::currentDateTimeUtc();
+    state.script = m_editor->toPlainText();
+    if (m_spriteEditor->hasDocument()) {
+        state.palette = m_spriteEditor->palette().colors;
+        if (m_spriteEditor->isDirty()) {
+            state.hasSprites = true;
+            state.spritePng = m_spriteEditor->pngBytes();
+            state.spriteJson = m_spriteEditor->jsonText();
+        }
+    }
+    if (m_mapEditor->hasMap() && m_mapEditor->isDirty()) {
+        QString stem;
+        const QString json = m_mapEditor->mapJsonForRecovery(&stem);
+        if (!json.isEmpty()) state.maps.append({stem, json});
+    }
+
+    const bool first = !recoveryExists(m_project);
+    QString error;
+    if (!writeRecovery(m_project, state, &error)) {
+        m_log->addError(QStringLiteral("Autosave: ") + error);
+        return false;
+    }
+    if (first)
+        m_log->addInfo(QStringLiteral("Autosave: keeping a recovery copy of unsaved work in "
+                                      ".bravoge/recovery.json (updated automatically, never "
+                                      "replaces project files)"));
+    return true;
+}
+
+void Workspace::applyRecoveryState(const RecoveryState &state) {
+    if (!m_project.isOpen()) return;
+
+    m_loading = true;
+    m_editor->setPlainText(state.script);
+    m_loading = false;
+    m_scriptDirty = true;
+
+    QStringList restored;
+    restored << QStringLiteral("src/main.es");
+    if (state.hasSprites) {
+        QString err;
+        if (m_spriteEditor->applyRecovery(state.spritePng, state.spriteJson, state.palette,
+                                          &err)) {
+            restored << QStringLiteral("sprites and palette");
+        } else {
+            m_log->addError(QStringLiteral("Recovery: ") + err);
+        }
+    }
+    for (const RecoveryMap &m : state.maps) {
+        QString err;
+        if (m_mapEditor->applyRecoveryMap(m.stem, m.json, &err))
+            restored << QStringLiteral("maps/%1").arg(m.stem);
+        else
+            m_log->addError(QStringLiteral("Recovery: ") + err);
+    }
+
+    // Runtime findings described the old text; re-check the restored script.
+    m_runtimeDiagnostics.clear();
+    runLint();
+    if (m_phase != PreviewPhase::Idle) {
+        m_previewStale = true;
+        updatePreviewStatus();
+    }
+    refreshDirty();
+    m_log->addInfo(QStringLiteral("Recovery: restored %1 from the autosave copy. Save to keep it.")
+                       .arg(restored.join(QStringLiteral(", "))));
 }
 
 void Workspace::updateHeader() {
@@ -625,24 +906,37 @@ bool Workspace::loadScript() {
     QString text;
     QString error;
     if (!ProjectStore::readScript(m_project, &text, &error)) {
+        // Never leave the previous project's text in the editor.
+        m_loading = true;
         m_editor->setPlainText(QString());
+        m_loading = false;
+        m_scriptDirty = false;
+        m_lintDiagnostics.clear();
+        m_log->setDiagnostics({});
+        m_lintSummary->clear();
+        refreshDirty();
         m_log->addError(error);
         return false;
     }
+    m_loading = true;
     m_editor->setPlainText(text);
+    m_loading = false;
+    m_runtimeDiagnostics.clear();
     runLint();
-    m_dirty = false;
-    updateSaveButton();
-    emit dirtyChanged(false);
+    m_scriptDirty = false;
+    refreshDirty();
     return true;
 }
 
 QString Workspace::scriptText() const { return m_editor->toPlainText(); }
 
 void Workspace::markSaved() {
-    m_dirty = false;
+    m_scriptDirty = false;
+    m_spriteEditor->markSaved();
+    m_mapEditor->markSaved();
+    if (m_autosaveTimer) m_autosaveTimer->stop();
+    refreshDirty(); // removes the recovery copy once nothing is unsaved
     updateSaveButton();
-    emit dirtyChanged(false);
 }
 
 void Workspace::refreshProblems() {
@@ -680,6 +974,7 @@ void Workspace::goToLine(int line) {
     if (line <= 0) return;
     const QTextBlock block = m_editor->document()->findBlockByLineNumber(line - 1);
     if (!block.isValid()) return;
+    selectTool(Tool::Code);
 
     QTextCursor cursor(block);
     m_editor->setTextCursor(cursor);
@@ -687,7 +982,10 @@ void Workspace::goToLine(int line) {
     m_editor->setFocus();
 }
 
-void Workspace::focusEditor() { m_editor->setFocus(); }
+void Workspace::focusEditor() {
+    selectTool(Tool::Code);
+    m_editor->setFocus();
+}
 
 // --------------------------------------------------------------------- preview
 

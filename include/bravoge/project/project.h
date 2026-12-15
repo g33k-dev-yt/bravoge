@@ -12,10 +12,11 @@ namespace bravoge {
 
 /// The project palette. Bravo is an indexed-color console with 256 hardware
 /// slots, but BravoGE never forces an artist to use all of them: a project
-/// starts with 16 brand colours and can grow up to 256.
+/// starts with 16 brand colours and can grow up to 256. The lower bound is 2
+/// because the Bravo runtime rejects a palette with fewer than 2 colours.
 class Palette {
 public:
-    static constexpr int kMinColors = 1;
+    static constexpr int kMinColors = 2;
     static constexpr int kMaxColors = 256;
     static constexpr int kDefaultColors = 16;
 
@@ -47,12 +48,19 @@ public:
     QString rootPath;      // absolute project directory
     QString entryPath;     // relative, always with '/' separators: src/main.es
     QString palettePath;   // relative: assets/palette.json
+    QString exportDir;     // relative folder for .brv packages: exports
+    QString packageName;   // file name only, e.g. <slug>.brv
     int formatVersion = kFormatVersion;
 
     bool isOpen() const { return !rootPath.isEmpty(); }
     QString manifestPath() const;
     QString entryAbsolutePath() const;
     QString paletteAbsolutePath() const;
+    QString exportDirectoryAbsolute() const;
+    QString exportPackagePath() const;
+
+    /// File name of a .brv package: no folder separators, ends with .brv.
+    static bool validatePackageName(const QString &fileName, QString *reason = nullptr);
 
     /// Absolute path for a project-relative path, refusing escapes such as
     /// "../..". Returns an empty string when the path leaves the project.

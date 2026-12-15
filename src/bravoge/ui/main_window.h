@@ -37,6 +37,7 @@ private slots:
     void closeProject();
     void runPreview();
     void stopPreview();
+    void exportProject();
     void showAbout();
 
 private:
@@ -60,6 +61,7 @@ private:
     QAction *m_closeAction = nullptr;
     QAction *m_runAction = nullptr;
     QAction *m_stopAction = nullptr;
+    QAction *m_exportAction = nullptr;
 
     Project m_project;
     RecentProjects m_recent;

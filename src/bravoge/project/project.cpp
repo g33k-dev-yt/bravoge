@@ -1,5 +1,6 @@
 #include "bravoge/project/project.h"
 
+#include "bravoge/project/assets.h"
 #include "bravoge/project/template_writer.h"
 
 #include <QDir>
@@ -175,6 +176,37 @@ QString Project::entryAbsolutePath() const { return resolveInside(entryPath); }
 
 QString Project::paletteAbsolutePath() const { return resolveInside(palettePath); }
 
+QString Project::exportDirectoryAbsolute() const {
+    return resolveInside(exportDir.isEmpty() ? QStringLiteral("exports") : exportDir);
+}
+
+QString Project::exportPackagePath() const {
+    const QString dir = exportDirectoryAbsolute();
+    if (dir.isEmpty()) return QString();
+    const QString file = packageName.isEmpty() ? slug + QStringLiteral(".brv") : packageName;
+    return QDir(dir).filePath(file);
+}
+
+bool Project::validatePackageName(const QString &fileName, QString *reason) {
+    auto fail = [&](const QString &message) {
+        if (reason) *reason = message;
+        return false;
+    };
+    if (fileName.isEmpty()) return fail(QStringLiteral("The package file name cannot be empty."));
+    if (fileName.size() > 96) return fail(QStringLiteral("The package file name can have at most 96 characters."));
+    if (fileName.contains(QLatin1Char('/')) || fileName.contains(QLatin1Char('\\')) ||
+        fileName.contains(QLatin1Char(':')) || fileName.contains(QLatin1String("..")))
+        return fail(QStringLiteral("\"%1\" must be a plain file name without folders (for example \"my-game.brv\").")
+                        .arg(fileName));
+    static const QRegularExpression bad(QStringLiteral("[*?\"<>|\\x00-\\x1F]"));
+    if (fileName.contains(bad))
+        return fail(QStringLiteral("\"%1\" contains characters that are not allowed in file names.").arg(fileName));
+    if (!fileName.endsWith(QStringLiteral(".brv"), Qt::CaseInsensitive))
+        return fail(QStringLiteral("\"%1\" must end with \".brv\".").arg(fileName));
+    if (fileName.size() <= 4) return fail(QStringLiteral("The package needs a name before \".brv\"."));
+    return true;
+}
+
 QString Project::resolveInside(const QString &relative) const {
     if (rootPath.isEmpty() || relative.isEmpty()) return QString();
     const QDir root(rootPath);
@@ -299,11 +331,14 @@ bool Project::load(const QString &path, QString *error) {
         return false;
     }
 
-    QString palette = o.value(QStringLiteral("assets"))
-                          .toObject()
-                          .value(QStringLiteral("palette"))
-                          .toString();
+    const QJsonObject assetsObj = o.value(QStringLiteral("assets")).toObject();
+    QString palette = assetsObj.value(QStringLiteral("palette")).toString();
     if (palette.isEmpty()) palette = QStringLiteral("assets/palette.json");
+
+    const QJsonObject exportObj = o.value(QStringLiteral("export")).toObject();
+    QString exportDirText = exportObj.value(QStringLiteral("dir")).toString().trimmed();
+    if (exportDirText.isEmpty()) exportDirText = QStringLiteral("exports");
+    QString packageText = exportObj.value(QStringLiteral("package")).toString().trimmed();
 
     Project loaded;
     loaded.setPaths(QFileInfo(path).absolutePath());
@@ -315,6 +350,9 @@ bool Project::load(const QString &path, QString *error) {
                                            Qt::ISODate);
     loaded.entryPath = QDir::fromNativeSeparators(entry);
     loaded.palettePath = QDir::fromNativeSeparators(palette);
+    loaded.exportDir = QDir::fromNativeSeparators(exportDirText);
+    if (packageText.isEmpty()) packageText = loaded.slug + QStringLiteral(".brv");
+    loaded.packageName = packageText;
     loaded.formatVersion = version;
 
     // The manifest must point at real files inside the project; otherwise the
@@ -341,6 +379,17 @@ bool Project::load(const QString &path, QString *error) {
             *error = QStringLiteral("Palette file %1 is missing from the project folder.").arg(palette);
         return false;
     }
+    if (loaded.resolveInside(loaded.exportDir).isEmpty()) {
+        if (error)
+            *error = QStringLiteral("Field export.dir (\"%1\") points outside the project folder.")
+                         .arg(exportDirText);
+        return false;
+    }
+    QString packageReason;
+    if (!validatePackageName(loaded.packageName, &packageReason)) {
+        if (error) *error = QStringLiteral("Field export.package: %1").arg(packageReason);
+        return false;
+    }
 
     *this = loaded;
     return true;
@@ -364,9 +413,11 @@ bool Project::save(QString *error) const {
     assets.insert(QStringLiteral("palette"), palettePath);
     assets.insert(QStringLiteral("sprites_dir"), QStringLiteral("assets/sprites"));
 
+    const QString exportFolder = exportDir.isEmpty() ? QStringLiteral("exports") : exportDir;
+    const QString packageFile = packageName.isEmpty() ? slug + QStringLiteral(".brv") : packageName;
     QJsonObject exportCfg;
-    exportCfg.insert(QStringLiteral("dir"), QStringLiteral("exports"));
-    exportCfg.insert(QStringLiteral("package"), slug + QStringLiteral(".brv"));
+    exportCfg.insert(QStringLiteral("dir"), exportFolder);
+    exportCfg.insert(QStringLiteral("package"), packageFile);
 
     QJsonObject root;
     root.insert(QStringLiteral("format"), QString::fromLatin1(kFormatId));
@@ -444,6 +495,8 @@ ProjectStore::Result ProjectStore::create(const QString &folder, const QString &
     project.created = QDateTime::currentDateTimeUtc();
     project.entryPath = QStringLiteral("src/main.es");
     project.palettePath = QStringLiteral("assets/palette.json");
+    project.exportDir = QStringLiteral("exports");
+    project.packageName = project.slug + QStringLiteral(".brv");
     project.formatVersion = Project::kFormatVersion;
 
     QString error;
@@ -464,6 +517,10 @@ ProjectStore::Result ProjectStore::create(const QString &folder, const QString &
 
     Palette palette = Palette::defaultPalette();
     if (!palette.save(project.paletteAbsolutePath(), &error)) return failure(error);
+    // Starter art: a 32x16 sheet with four 8x8 sprites (hero, gem, tile, grass)
+    // that the starter script already draws with sprite().
+    if (!saveSpriteDocument(project, starterSpriteDocument(), palette, &error))
+        return failure(error);
     if (!project.save(&error)) return failure(error);
 
     Result r;

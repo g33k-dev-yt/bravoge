@@ -49,6 +49,11 @@ QPushButton:pressed { background: #222631; }
 QPushButton:focus { border: 2px solid #F2B66D; padding: 7px 13px; }
 QPushButton:disabled { background: #1B1F28; color: #6B7286; border-color: #2A2F3B; }
 
+/* Compact buttons sit three or four in a row inside the narrow tool side
+   panels; they keep the same height and focus ring with tighter padding. */
+QPushButton[compact="true"] { padding: 8px 6px; }
+QPushButton[compact="true"]:focus { border: 2px solid #F2B66D; padding: 7px 5px; }
+
 QPushButton[role="primary"] {
     background: #B7F34C; color: #171A21; border: 1px solid #B7F34C; font-weight: 600;
 }

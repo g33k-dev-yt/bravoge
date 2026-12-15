@@ -15,6 +15,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 
+#include <cmath>
 #include <cstdio>
 
 #include "bravoge/project/project.h"
@@ -22,7 +23,10 @@
 #include "bravoge/project/template_writer.h"
 #include "bravoge/ui/theme.h"
 #include "ui/about_dialog.h"
+#include "ui/audio_panel.h"
 #include "ui/main_window.h"
+#include "ui/map_editor.h"
+#include "ui/sprite_editor.h"
 #include "ui/workspace.h"
 
 using namespace bravoge;
@@ -59,6 +63,46 @@ bool save(QWidget &w, const QString &path) {
     std::printf("%s %s (%dx%d)\n", ok ? "wrote" : "FAILED", qPrintable(path), pix.width(),
                 pix.height());
     return ok;
+}
+
+// A short 22050 Hz mono 16-bit PCM tone, written next to the demo project so
+// the Audio tool can import it like a file the user picked.
+bool writeDemoWav(const QString &path) {
+    QByteArray out;
+    auto le16 = [&out](quint16 v) {
+        out.append(static_cast<char>(v & 0xFF));
+        out.append(static_cast<char>((v >> 8) & 0xFF));
+    };
+    auto le32 = [&out](quint32 v) {
+        out.append(static_cast<char>(v & 0xFF));
+        out.append(static_cast<char>((v >> 8) & 0xFF));
+        out.append(static_cast<char>((v >> 16) & 0xFF));
+        out.append(static_cast<char>((v >> 24) & 0xFF));
+    };
+    const int rate = 22050;
+    const int frames = 4410; // 0.2 s
+    out.append("RIFF", 4);
+    le32(static_cast<quint32>(36 + frames * 2));
+    out.append("WAVE", 4);
+    out.append("fmt ", 4);
+    le32(16);
+    le16(1);
+    le16(1);
+    le32(static_cast<quint32>(rate));
+    le32(static_cast<quint32>(rate * 2));
+    le16(2);
+    le16(16);
+    out.append("data", 4);
+    le32(static_cast<quint32>(frames * 2));
+    for (int i = 0; i < frames; ++i) {
+        const double t = static_cast<double>(i) / rate;
+        const double env = 1.0 - static_cast<double>(i) / frames;
+        const int sample = static_cast<int>(6000.0 * env * std::sin(2.0 * 3.14159265 * 440.0 * t));
+        le16(static_cast<quint16>(static_cast<qint16>(sample)));
+    }
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+    return f.write(out) == out.size();
 }
 
 } // namespace
@@ -130,6 +174,61 @@ int main(int argc, char **argv) {
     wait(600); // let the 250 ms lint debounce fire
     win.grab().save(QDir(outDir).filePath(QStringLiteral("workspace.png")), "PNG");
     std::printf("wrote workspace.png\n");
+
+    // Stages 5-6: give the demo project a map, a new sprite and a sound through
+    // the same editor commands the buttons use, then capture each tool.
+    auto *workspace = win.findChild<Workspace *>();
+    if (!workspace) return 1;
+    auto *sprites = workspace->spriteEditor();
+    auto *maps = workspace->mapEditor();
+    auto *audio = workspace->audioPanel();
+    if (!sprites || !maps || !audio) return 1;
+
+    QString error;
+    sprites->selectSprite(QStringLiteral("hero"));
+    sprites->selectColor(4);
+    sprites->setTool(SpriteEditor::Tool::Pencil);
+    sprites->paintAt(1, 7);
+    if (sprites->addSprite(QStringLiteral("flag"), 8, 8, &error)) {
+        sprites->selectColor(3);
+        const SpriteRect *flag = sprites->document().findSprite(QStringLiteral("flag"));
+        if (flag) sprites->paintAt(flag->x, 0);
+    }
+
+    if (maps->createMap(QStringLiteral("Garden"), QStringLiteral("garden"), 8, 6, &error)) {
+        maps->selectTile(QStringLiteral("grass"));
+        for (int x = 0; x < 8; ++x) {
+            maps->paintCell(x, 4);
+            maps->paintCell(x, 5);
+        }
+        maps->selectTile(QStringLiteral("tile"));
+        for (int x = 0; x < 8; ++x) maps->paintCell(x, 0);
+        maps->paintCell(0, 1);
+        maps->paintCell(7, 1);
+        maps->selectTile(QStringLiteral("hero"));
+        maps->paintCell(2, 2);
+        maps->selectTile(QStringLiteral("flag"));
+        maps->paintCell(5, 2);
+        maps->selectTile(QStringLiteral("gem"));
+        maps->paintCell(4, 3);
+    }
+
+    const QString wav = QDir(projectsDir.path()).filePath(QStringLiteral("win.wav"));
+    if (writeDemoWav(wav)) audio->importWav(wav, QStringLiteral("win"), &error);
+    workspace->saveAssets(&error);
+
+    workspace->selectTool(Workspace::Tool::Sprites);
+    wait(200);
+    if (!save(win, QDir(outDir).filePath(QStringLiteral("sprites.png")))) ++failures;
+
+    workspace->selectTool(Workspace::Tool::Map);
+    wait(200);
+    if (!save(win, QDir(outDir).filePath(QStringLiteral("maps.png")))) ++failures;
+
+    workspace->selectTool(Workspace::Tool::Audio);
+    wait(200);
+    if (!save(win, QDir(outDir).filePath(QStringLiteral("audio.png")))) ++failures;
+    workspace->selectTool(Workspace::Tool::Code);
 
     AboutDialog about;
     about.show();

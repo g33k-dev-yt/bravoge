@@ -3,14 +3,19 @@
 #include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
+#include <QComboBox>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QProcess>
 #include <QPushButton>
 #include <QSettings>
 #include <QStackedWidget>
@@ -19,11 +24,17 @@
 #include <QTimer>
 #include <QToolButton>
 
+#include "bravoge/project/assets.h"
+#include "bravoge/project/package.h"
 #include "bravoge/project/preview.h"
 #include "bravoge/project/project.h"
+#include "bravoge/project/recovery.h"
 #include "bravoge/project/template_writer.h"
 #include "bravoge/ui/theme.h"
+#include "ui/audio_panel.h"
 #include "ui/main_window.h"
+#include "ui/map_editor.h"
+#include "ui/sprite_editor.h"
 #include "ui/workspace.h"
 
 using namespace bravoge;
@@ -134,6 +145,53 @@ bool hasLabelText(QWidget *root, const QString &needle, bool visibleOnly = false
     return false;
 }
 
+bool writeBytes(const QString &path, const QByteArray &bytes) {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+    return f.write(bytes) == bytes.size();
+}
+
+QByteArray readBytes(const QString &path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return QByteArray();
+    return f.readAll();
+}
+
+// A tiny valid PCM WAV, the same shape Bravo's loader accepts.
+void putLe16(QByteArray &b, quint16 v) {
+    b.append(static_cast<char>(v & 0xFF));
+    b.append(static_cast<char>((v >> 8) & 0xFF));
+}
+
+void putLe32(QByteArray &b, quint32 v) {
+    b.append(static_cast<char>(v & 0xFF));
+    b.append(static_cast<char>((v >> 8) & 0xFF));
+    b.append(static_cast<char>((v >> 16) & 0xFF));
+    b.append(static_cast<char>((v >> 24) & 0xFF));
+}
+
+QByteArray makeWav(int rate, int channels, int bits, int frames) {
+    const int bytesPerSample = bits / 8;
+    const int dataSize = frames * channels * bytesPerSample;
+    QByteArray out;
+    out.append("RIFF", 4);
+    putLe32(out, static_cast<quint32>(36 + dataSize));
+    out.append("WAVE", 4);
+    out.append("fmt ", 4);
+    putLe32(out, 16);
+    putLe16(out, 1); // PCM
+    putLe16(out, static_cast<quint16>(channels));
+    putLe32(out, static_cast<quint32>(rate));
+    putLe32(out, static_cast<quint32>(rate * channels * bytesPerSample));
+    putLe16(out, static_cast<quint16>(channels * bytesPerSample));
+    putLe16(out, static_cast<quint16>(bits));
+    out.append("data", 4);
+    putLe32(out, static_cast<quint32>(dataSize));
+    out.append(QByteArray(dataSize, '\0'));
+    return out;
+}
+
 } // namespace
 
 class TestUi : public QObject {
@@ -160,6 +218,14 @@ private slots:
     void failedOpenKeepsCurrentProject();
     void switchGuardCancelKeepsProject();
     void closeGuardCancelDiscard();
+    void exportBuildsAndRefusesBrokenProjects();
+    void spriteEditorPaintsUndoRedoSavesAndRefreshesMapTiles();
+    void paletteSelectionAndEditMarkDirty();
+    void mapEditorCreatesPaintsUndoSavesAndResizes();
+    void audioPanelImportsAndRemovesSounds();
+    void toolButtonsSwitchPages();
+    void autosaveRecoveryRestoresAndDiscardRemoves();
+    void realRuntimeAcceptsUiEditedExport();
 
 private:
     QString makeProject(const QString &folder, const QString &name);
@@ -235,18 +301,31 @@ void TestUi::plannedToolsAndButtonsAreDisabled() {
 
     auto *exportButton = win.findChild<QPushButton *>(QStringLiteral("exportButton"));
     QVERIFY2(exportButton, "exportButton missing");
+    // Export is live (Stage 4): with no project open it has nothing to build,
+    // but it must not claim to be planned.
     QVERIFY(!exportButton->isEnabled());
-    QVERIFY2(exportButton->toolTip().contains(QStringLiteral("Planned")),
+    QVERIFY2(exportButton->toolTip().contains(QStringLiteral("Ctrl+E")) &&
+                 !exportButton->toolTip().contains(QStringLiteral("Planned")),
              qPrintable(exportButton->toolTip()));
 
-    auto *plannedNote = win.findChild<QLabel *>(QStringLiteral("plannedNote"));
-    QVERIFY2(plannedNote, "visible planned note next to Export missing");
-    QVERIFY(plannedNote->text().contains(QStringLiteral("Export")));
-    QVERIFY(plannedNote->text().contains(QStringLiteral("planned")));
+    auto *exportStatus = win.findChild<QLabel *>(QStringLiteral("exportStatus"));
+    QVERIFY2(exportStatus, "visible export status next to Export missing");
+    QVERIFY(exportStatus->text().contains(QStringLiteral("Export")));
+    QVERIFY(exportStatus->text().contains(QStringLiteral("not built")));
 
-    for (const QString &tool : {QStringLiteral("Sprites"), QStringLiteral("Map"),
-                                 QStringLiteral("Audio"), QStringLiteral("Rooms"),
-                                 QStringLiteral("UI"), QStringLiteral("3D")}) {
+    // Stages 5-6: Sprites, Map and Audio are live tools on the rail.
+    for (const QString &name : {QStringLiteral("codeTool"), QStringLiteral("spriteTool"),
+                                 QStringLiteral("mapTool"), QStringLiteral("audioTool")}) {
+        auto *tool = win.findChild<QToolButton *>(name);
+        QVERIFY2(tool, qPrintable(name + QStringLiteral(" missing")));
+        QVERIFY2(tool->isEnabled(), qPrintable(name + QStringLiteral(" must be enabled")));
+        QVERIFY2(!tool->toolTip().contains(QStringLiteral("Planned")),
+                 qPrintable(name + QStringLiteral(" must not say Planned")));
+    }
+
+    // Only Rooms, UI and 3D are still planned and visibly disabled.
+    for (const QString &tool : {QStringLiteral("Rooms"), QStringLiteral("UI"),
+                                 QStringLiteral("3D")}) {
         QToolButton *found = nullptr;
         for (QToolButton *b : win.findChildren<QToolButton *>()) {
             if (b->text() == tool) found = b;
@@ -260,6 +339,18 @@ void TestUi::plannedToolsAndButtonsAreDisabled() {
     auto *code = win.findChild<QToolButton *>(QStringLiteral("codeTool"));
     QVERIFY(code);
     QVERIFY(code->isEnabled());
+
+    // With a project open Export (button and action) becomes available.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString folder = dir.filePath(QStringLiteral("game"));
+    QVERIFY(!makeProject(folder, QStringLiteral("Planned Check")).isEmpty());
+    QVERIFY(win.openProjectAt(folder));
+    QVERIFY(exportButton->isEnabled());
+    auto *exportAction = actionWithShortcut(&win, QKeySequence(QStringLiteral("Ctrl+E")));
+    QVERIFY2(exportAction, "Ctrl+E export action missing");
+    QVERIFY(exportAction->isEnabled());
+    QVERIFY(exportAction->text().contains(QStringLiteral(".brv")));
 }
 
 void TestUi::runPreviewReportsBravoErrors() {
@@ -836,6 +927,935 @@ void TestUi::closeGuardCancelDiscard() {
     QVERIFY(win.close());
     QVERIFY(!readAll(folder + QStringLiteral("/src/main.es")).contains(
         QStringLiteral("# unsaved")));
+}
+
+void TestUi::exportBuildsAndRefusesBrokenProjects() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString folder = dir.filePath(QStringLiteral("game"));
+    QVERIFY(!makeProject(folder, QStringLiteral("Export Test")).isEmpty());
+
+    MainWindow win;
+    win.show();
+    QVERIFY(win.openProjectAt(folder));
+
+    auto *workspace = win.findChild<Workspace *>();
+    auto *editor = win.findChild<QPlainTextEdit *>(QStringLiteral("codeEditor"));
+    auto *exportButton = win.findChild<QPushButton *>(QStringLiteral("exportButton"));
+    auto *exportStatus = win.findChild<QLabel *>(QStringLiteral("exportStatus"));
+    QVERIFY(workspace && editor && exportButton && exportStatus);
+    QVERIFY(exportButton->isEnabled());
+    QVERIFY(exportStatus->text().contains(QStringLiteral("not built")));
+
+    QAction *exportAction = actionWithShortcut(&win, QKeySequence(QStringLiteral("Ctrl+E")));
+    QVERIFY2(exportAction, "Ctrl+E export action missing");
+    QVERIFY(exportAction->isEnabled());
+
+    // Export builds from the editors, so unsaved text is saved first.
+    const QString edited = editor->toPlainText() + QStringLiteral("# export check\n");
+    editor->setPlainText(edited);
+    QVERIFY(workspace->isDirty());
+
+    const QString packagePath = folder + QStringLiteral("/exports/export-test.brv");
+    QVERIFY(!QFileInfo::exists(packagePath));
+    answerModalBox(QStringLiteral("OK"));
+    exportButton->click();
+
+    QVERIFY2(QFileInfo::exists(packagePath), qPrintable(packagePath));
+    QCOMPARE(readAll(folder + QStringLiteral("/src/main.es")), edited);
+    QVERIFY(!workspace->isDirty());
+    QVERIFY(!win.windowTitle().startsWith(QStringLiteral("*")));
+    QVERIFY2(exportStatus->text().contains(QStringLiteral("export-test.brv")),
+             qPrintable(exportStatus->text()));
+    QVERIFY(exportStatus->text().contains(QStringLiteral("files")));
+    QVERIFY(exportStatus->property("preview").toString() != QStringLiteral("error"));
+    QVERIFY(anyContains(logLines(&win), QStringLiteral("Export: wrote")));
+
+    // The package is a real ZIP carrying what Bravo needs.
+    const QByteArray archive = readBytes(packagePath);
+    QVERIFY(!archive.isEmpty());
+    QMap<QString, QByteArray> entries;
+    QString zipError;
+    QVERIFY2(readZip(archive, &entries, &zipError), qPrintable(zipError));
+    QVERIFY(entries.contains(QStringLiteral("manifest.json")));
+    QVERIFY(entries.contains(QStringLiteral("src/main.es")));
+    QVERIFY(entries.contains(QStringLiteral("assets/palette.json")));
+    QVERIFY(entries.contains(QStringLiteral("assets/sprites.png")));
+    QVERIFY(entries.contains(QStringLiteral("assets/sprites.json")));
+    QCOMPARE(QString::fromUtf8(entries.value(QStringLiteral("src/main.es"))), edited);
+    const QJsonObject manifest =
+        QJsonDocument::fromJson(entries.value(QStringLiteral("manifest.json"))).object();
+    QCOMPARE(manifest.value(QStringLiteral("id")).toString(), QStringLiteral("bravoge.export-test"));
+    QCOMPARE(manifest.value(QStringLiteral("title")).toString(), QStringLiteral("Export Test"));
+
+    // Exporting the unchanged project again gives the same bytes.
+    answerModalBox(QStringLiteral("OK"));
+    exportAction->trigger();
+    QCOMPARE(readBytes(packagePath), archive);
+
+    // Editing after a successful export says the package is out of date.
+    editor->setPlainText(edited + QStringLiteral("# changed after export\n"));
+    QVERIFY2(exportStatus->text().contains(QStringLiteral("Export out of date")),
+             qPrintable(exportStatus->text()));
+
+    // A script with an error Bravo would reject: Export refuses and writes nothing.
+    editor->setPlainText(QStringLiteral("function draw() {\n    let broken = \"not closed\n}\n"));
+    QVERIFY(workspace->isDirty());
+    answerModalBox(QStringLiteral("OK"));
+    exportButton->click();
+    QVERIFY2(exportStatus->text().contains(QStringLiteral("Export refused")),
+             qPrintable(exportStatus->text()));
+    QVERIFY(exportStatus->text().contains(QStringLiteral("1 error")));
+    QVERIFY(exportStatus->property("preview").toString() == QStringLiteral("error"));
+    QVERIFY(anyContains(logLines(&win), QStringLiteral("ERROR")));
+    QVERIFY(anyContains(logLines(&win), QStringLiteral("not closed")));
+    QVERIFY(anyContains(logLines(&win), QStringLiteral("Export refused")));
+    QCOMPARE(readBytes(packagePath), archive); // the earlier package stays as it was
+    QVERIFY(!workspace->isDirty()); // the text was saved, only the export was refused
+
+    // Fixing the script makes Export succeed again with the same bytes.
+    editor->setPlainText(edited);
+    answerModalBox(QStringLiteral("OK"));
+    exportButton->click();
+    QVERIFY2(exportStatus->text().contains(QStringLiteral("export-test.brv")),
+             qPrintable(exportStatus->text()));
+    QCOMPARE(readBytes(packagePath), archive);
+}
+
+void TestUi::spriteEditorPaintsUndoRedoSavesAndRefreshesMapTiles() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString folder = dir.filePath(QStringLiteral("game"));
+    QVERIFY(!makeProject(folder, QStringLiteral("Sprite Test")).isEmpty());
+
+    MainWindow win;
+    win.show();
+    QVERIFY(win.openProjectAt(folder));
+
+    auto *workspace = win.findChild<Workspace *>();
+    auto *sprites = workspace ? workspace->spriteEditor() : nullptr;
+    QVERIFY(workspace && sprites);
+    QVERIFY(sprites->hasDocument());
+    QVERIFY(!sprites->isDirty());
+    QCOMPARE(sprites->document().width, 32);
+    QCOMPARE(sprites->document().height, 16);
+    QCOMPARE(sprites->document().sprites.size(), 4);
+
+    // sprites.json stores the sprites in a JSON object, so they come back in
+    // name order and the first one starts selected.
+    QCOMPARE(sprites->selectedSprite(), QStringLiteral("gem"));
+    auto *spriteList = win.findChild<QListWidget *>(QStringLiteral("spriteList"));
+    QVERIFY(spriteList);
+    QCOMPARE(spriteList->count(), 4);
+    QVERIFY(spriteList->item(0)->text().contains(QStringLiteral("gem  -  8x8 at 8,0")));
+    sprites->selectSprite(QStringLiteral("hero"));
+    QCOMPARE(sprites->selectedSprite(), QStringLiteral("hero"));
+    QCOMPARE(spriteList->currentItem()->data(Qt::UserRole).toString(), QStringLiteral("hero"));
+
+    auto *canvas = win.findChild<QWidget *>(QStringLiteral("pixelCanvas"));
+    QVERIFY2(canvas, "pixel canvas missing");
+    auto *paletteInfo = win.findChild<QLabel *>(QStringLiteral("paletteInfo"));
+    QVERIFY(paletteInfo);
+    QVERIFY(paletteInfo->text().contains(QStringLiteral("16 colours")));
+
+    // Pencil paints only inside the selected sprite.
+    sprites->selectColor(4);
+    sprites->setTool(SpriteEditor::Tool::Pencil);
+    QVERIFY(sprites->canPaintAt(1, 7));
+    QVERIFY(!sprites->canPaintAt(8, 7)); // the gem starts at x = 8
+    QVERIFY(sprites->paintAt(1, 7));
+    QCOMPARE(int(sprites->document().pixel(1, 7)), 4);
+    QVERIFY(sprites->isDirty());
+    QVERIFY(workspace->isDirty());
+    QCOMPARE(int(sprites->document().pixel(8, 7)), 0); // neighbour untouched
+    QVERIFY(sprites->statusLabel()->text().contains(QStringLiteral("hero")));
+
+    // Painting the same pixel with the same colour changes nothing.
+    QVERIFY(!sprites->paintAt(1, 7));
+
+    // Drawing outside the selection is refused with a spoken reason.
+    QVERIFY(!sprites->paintAt(8, 7));
+    QVERIFY2(sprites->statusLabel()->text().contains(QStringLiteral("Outside \"hero\"")),
+             qPrintable(sprites->statusLabel()->text()));
+    QCOMPARE(int(sprites->document().pixel(8, 7)), 0);
+    QCOMPARE(int(sprites->document().pixel(9, 7)), 0);
+
+    // Undo / redo.
+    QCOMPARE(sprites->undoDepth(), 1);
+    QVERIFY(sprites->undo());
+    QCOMPARE(int(sprites->document().pixel(1, 7)), 0);
+    QVERIFY(sprites->redo());
+    QCOMPARE(int(sprites->document().pixel(1, 7)), 4);
+    QCOMPARE(sprites->redoDepth(), 0);
+
+    // Eraser paints the transparent index; undo brings the pixel back.
+    sprites->setTool(SpriteEditor::Tool::Eraser);
+    QVERIFY(sprites->paintAt(1, 7));
+    QCOMPARE(int(sprites->document().pixel(1, 7)), 0);
+    QVERIFY(sprites->undo());
+    QCOMPARE(int(sprites->document().pixel(1, 7)), 4);
+
+    // Fill stays inside the selected sprite's rectangle.
+    sprites->selectSprite(QStringLiteral("gem"));
+    QCOMPARE(sprites->selectedSprite(), QStringLiteral("gem"));
+    sprites->selectColor(4);
+    sprites->setTool(SpriteEditor::Tool::Fill);
+    QVERIFY(sprites->paintAt(8, 0)); // gem pixel (0, 0) was transparent
+    QCOMPARE(int(sprites->document().pixel(8, 0)), 4);
+    QCOMPARE(int(sprites->document().pixel(11, 0)), 3); // pink centre of the gem stays
+    QCOMPARE(int(sprites->document().pixel(10, 0)), 4);  // transparent rim joined the fill
+    QCOMPARE(int(sprites->document().pixel(0, 0)), 0);  // hero's corner untouched
+    QVERIFY(sprites->undo());
+    QCOMPARE(int(sprites->document().pixel(8, 0)), 0);
+
+    // Picker takes the colour under the cursor.
+    sprites->selectColor(1);
+    sprites->setTool(SpriteEditor::Tool::Picker);
+    QVERIFY(sprites->paintAt(11, 2)); // white highlight in the gem
+    QCOMPARE(sprites->currentColorIndex(), 14);
+
+    // A new sprite grows the sheet, is placed right of the others and shows up
+    // in the Map tool's tile picker at once.
+    auto *tileList = win.findChild<QListWidget *>(QStringLiteral("mapTileList"));
+    QVERIFY(tileList);
+    QCOMPARE(tileList->count(), 5); // Erase + four sprites
+    QString reason;
+    QVERIFY2(sprites->addSprite(QStringLiteral("extra"), 8, 8, &reason), qPrintable(reason));
+    QCOMPARE(sprites->selectedSprite(), QStringLiteral("extra"));
+    const SpriteRect *extra = sprites->document().findSprite(QStringLiteral("extra"));
+    QVERIFY(extra);
+    QCOMPARE(extra->x, 32);
+    QCOMPARE(extra->w, 8);
+    QCOMPARE(sprites->document().width, 40);
+    QCOMPARE(tileList->count(), 6);
+    bool listed = false;
+    for (int i = 0; i < tileList->count(); ++i) {
+        if (tileList->item(i)->data(Qt::UserRole).toString() == QStringLiteral("extra")) listed = true;
+    }
+    QVERIFY2(listed, "new sprite missing from the map tile picker");
+
+    // Names are validated: an existing or invalid name is refused with a reason.
+    QString why;
+    QVERIFY(!sprites->addSprite(QStringLiteral("hero"), 8, 8, &why));
+    QVERIFY(why.contains(QStringLiteral("already exists")));
+    QVERIFY(!sprites->addSprite(QStringLiteral("bad name!"), 8, 8, &why));
+    QVERIFY(!why.isEmpty());
+
+    // Save writes palette, PNG and JSON; the sheet reloads with all changes.
+    QString error;
+    QVERIFY2(sprites->save(&error), qPrintable(error));
+    QVERIFY(!sprites->isDirty());
+    QVERIFY(!workspace->isDirty());
+    QVERIFY(QFileInfo::exists(folder + QStringLiteral("/assets/sprites.png")));
+    QVERIFY(QFileInfo::exists(folder + QStringLiteral("/assets/sprites.json")));
+    const Project project = ProjectStore::open(folder).project;
+    SpriteDocument doc;
+    Palette pal;
+    QString loadError;
+    QVERIFY2(loadSpriteDocument(project, &doc, &pal, &loadError), qPrintable(loadError));
+    QCOMPARE(doc.width, 40);
+    QCOMPARE(doc.height, 16);
+    QCOMPARE(doc.sprites.size(), 5);
+    QVERIFY(doc.findSprite(QStringLiteral("extra")) != nullptr);
+    QCOMPARE(int(doc.pixel(1, 7)), 4);
+    QCOMPARE(pal.colors.size(), 16);
+}
+
+void TestUi::paletteSelectionAndEditMarkDirty() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString folder = dir.filePath(QStringLiteral("game"));
+    QVERIFY(!makeProject(folder, QStringLiteral("Palette Test")).isEmpty());
+
+    MainWindow win;
+    win.show();
+    QVERIFY(win.openProjectAt(folder));
+
+    auto *workspace = win.findChild<Workspace *>();
+    auto *sprites = workspace ? workspace->spriteEditor() : nullptr;
+    QVERIFY(workspace && sprites && sprites->hasDocument());
+
+    // All 16 colours are visible as swatches without opening a window.
+    for (int i = 0; i < 16; ++i) {
+        QVERIFY2(win.findChild<QToolButton *>(QStringLiteral("paletteSwatch_%1").arg(i)),
+                 qPrintable(QStringLiteral("paletteSwatch_%1 missing").arg(i)));
+    }
+
+    auto *swatch = win.findChild<QToolButton *>(QStringLiteral("paletteSwatch_5"));
+    QVERIFY(swatch);
+    QVERIFY(swatch->isEnabled());
+    swatch->click();
+    QCOMPARE(sprites->currentColorIndex(), 5);
+
+    auto *colorLabel = win.findChild<QLabel *>(QStringLiteral("selectedColorLabel"));
+    QVERIFY2(colorLabel, "selected colour label missing");
+    QVERIFY2(colorLabel->text().contains(QStringLiteral("Selected colour: 5")),
+             qPrintable(colorLabel->text()));
+    QVERIFY(colorLabel->text().contains(QStringLiteral("#F59E0B")));
+
+    // Picking the transparent index says so in words, not only in colour.
+    auto *swatch0 = win.findChild<QToolButton *>(QStringLiteral("paletteSwatch_0"));
+    QVERIFY(swatch0);
+    swatch0->click();
+    QCOMPARE(sprites->currentColorIndex(), 0);
+    QVERIFY(colorLabel->text().contains(QStringLiteral("(transparent)")));
+
+    // Changing a palette colour updates the swatch, marks work unsaved and
+    // reaches the Map tool's tiles.
+    QVERIFY(!sprites->isDirty());
+    QVERIFY(sprites->changePaletteColor(5, QColor(QStringLiteral("#123456"))));
+    QVERIFY(sprites->isDirty());
+    QVERIFY(workspace->isDirty());
+    QCOMPARE(sprites->palette().colors.at(5), QColor(QStringLiteral("#123456")));
+    swatch = win.findChild<QToolButton *>(QStringLiteral("paletteSwatch_5"));
+    QVERIFY(swatch);
+    QVERIFY2(swatch->toolTip().contains(QStringLiteral("#123456")), qPrintable(swatch->toolTip()));
+    auto *mapEditor = workspace->mapEditor();
+    QVERIFY(mapEditor);
+    QCOMPARE(mapEditor->palette().colors.at(5), QColor(QStringLiteral("#123456")));
+    // The same colour again changes nothing.
+    QVERIFY(!sprites->changePaletteColor(5, QColor(QStringLiteral("#123456"))));
+    QCOMPARE(sprites->undoDepth(), 1);
+
+    // A palette edit is undoable and redoable like a pixel change.
+    QVERIFY(sprites->undo());
+    QCOMPARE(sprites->palette().colors.at(5), QColor(QStringLiteral("#F59E0B")));
+    swatch = win.findChild<QToolButton *>(QStringLiteral("paletteSwatch_5"));
+    QVERIFY(swatch && swatch->toolTip().contains(QStringLiteral("#F59E0B")));
+    QCOMPARE(mapEditor->palette().colors.at(5), QColor(QStringLiteral("#F59E0B")));
+    QVERIFY(sprites->redo());
+    QCOMPARE(sprites->palette().colors.at(5), QColor(QStringLiteral("#123456")));
+    QCOMPARE(mapEditor->palette().colors.at(5), QColor(QStringLiteral("#123456")));
+
+    QString error;
+    QVERIFY2(workspace->saveAssets(&error), qPrintable(error));
+    QVERIFY(!workspace->isDirty());
+    QVERIFY(readAll(folder + QStringLiteral("/assets/palette.json"))
+                .contains(QStringLiteral("#123456")));
+    const Project project = ProjectStore::open(folder).project;
+    SpriteDocument doc;
+    Palette pal;
+    QString loadError;
+    QVERIFY2(loadSpriteDocument(project, &doc, &pal, &loadError), qPrintable(loadError));
+    QCOMPARE(pal.colors.size(), 16);
+    QCOMPARE(pal.colors.at(5), QColor(QStringLiteral("#123456")));
+}
+
+void TestUi::mapEditorCreatesPaintsUndoSavesAndResizes() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString folder = dir.filePath(QStringLiteral("game"));
+    QVERIFY(!makeProject(folder, QStringLiteral("Map Test")).isEmpty());
+
+    MainWindow win;
+    win.show();
+    QVERIFY(win.openProjectAt(folder));
+
+    auto *workspace = win.findChild<Workspace *>();
+    auto *maps = workspace ? workspace->mapEditor() : nullptr;
+    QVERIFY(workspace && maps);
+    QVERIFY(!maps->hasMap()); // a new project starts without a map
+    QVERIFY(!maps->isDirty());
+    QVERIFY2(win.findChild<QWidget *>(QStringLiteral("mapCanvas")), "map canvas missing");
+    QVERIFY2(win.findChild<QWidget *>(QStringLiteral("mapPreview")), "whole-map preview missing");
+
+    auto *tileList = win.findChild<QListWidget *>(QStringLiteral("mapTileList"));
+    auto *selector = win.findChild<QComboBox *>(QStringLiteral("mapSelector"));
+    auto *status = win.findChild<QLabel *>(QStringLiteral("mapStatus"));
+    auto *tileLabel = win.findChild<QLabel *>(QStringLiteral("mapTileLabel"));
+    auto *previewInfo = win.findChild<QLabel *>(QStringLiteral("mapPreviewInfo"));
+    auto *saveButton = win.findChild<QPushButton *>(QStringLiteral("mapSaveButton"));
+    QVERIFY(tileList && selector && status && tileLabel && previewInfo && saveButton);
+    QCOMPARE(tileList->count(), 5); // Erase + hero, gem, tile, grass from the sheet
+    QCOMPARE(tileList->item(0)->data(Qt::UserRole).toString(), QString());
+    QVERIFY(tileList->item(0)->text().contains(QStringLiteral("Erase")));
+    QVERIFY(!selector->isEnabled());
+    QVERIFY(!saveButton->isEnabled());
+
+    // Create a 4 x 3 map: it is dirty until saved.
+    QString error;
+    QVERIFY2(maps->createMap(QStringLiteral("Garden"), QStringLiteral("garden"), 4, 3, &error),
+             qPrintable(error));
+    QVERIFY(maps->hasMap());
+    QVERIFY(maps->isDirty());
+    QVERIFY(workspace->isDirty());
+    QCOMPARE(maps->currentStem(), QStringLiteral("garden"));
+    QCOMPARE(maps->document().width, 4);
+    QCOMPARE(maps->document().height, 3);
+    QCOMPARE(maps->document().cells.size(), 12);
+    QCOMPARE(maps->document().tileSize, 8);
+    QCOMPARE(selector->count(), 1);
+    QCOMPARE(selector->currentText(), QStringLiteral("garden"));
+    QVERIFY(selector->isEnabled());
+    QVERIFY(saveButton->isEnabled());
+    QVERIFY(status->text().contains(QStringLiteral("unsaved changes")));
+    QVERIFY(previewInfo->text().contains(QStringLiteral("4 x 3 tiles")));
+    QVERIFY(previewInfo->text().contains(QStringLiteral("32 x 24 px")));
+
+    // A second map with the same file name would overwrite: refused.
+    QVERIFY(!maps->createMap(QStringLiteral("Other"), QStringLiteral("garden"), 2, 2, &error));
+    QVERIFY(error.contains(QStringLiteral("already exists")));
+    QVERIFY(!maps->createMap(QStringLiteral("Other"), QStringLiteral("bad name"), 2, 2, &error));
+    QVERIFY(!maps->createMap(QStringLiteral("Other"), QStringLiteral("other"), 0, 2, &error));
+
+    // Paint tiles from the sheet; painting the same tile again is a no-op.
+    maps->selectTile(QStringLiteral("grass"));
+    QVERIFY(tileLabel->text().contains(QStringLiteral("grass")));
+    QVERIFY(maps->paintCell(0, 0));
+    QCOMPARE(maps->document().cell(0, 0), QStringLiteral("grass"));
+    QVERIFY(!maps->paintCell(0, 0));
+    QVERIFY(maps->paintCell(3, 2));
+    QCOMPARE(maps->document().cell(3, 2), QStringLiteral("grass"));
+    QVERIFY(!maps->paintCell(4, 0));  // out of bounds
+    QVERIFY(!maps->paintCell(-1, 0));
+    QCOMPARE(maps->undoDepth(), 2);
+
+    // A tile name that is not on the sprite sheet is refused with a reason.
+    maps->selectTile(QStringLiteral("missing"));
+    QVERIFY(tileLabel->text().contains(QStringLiteral("blocked")));
+    QVERIFY(!maps->paintCell(1, 0));
+    QVERIFY(maps->document().cell(1, 0).isEmpty());
+    QVERIFY2(status->text().contains(QStringLiteral("not on the sprite sheet")),
+             qPrintable(status->text()));
+    QCOMPARE(maps->undoDepth(), 2);
+
+    // Erase (and the empty selection) clear a cell; undo/redo step through it.
+    QVERIFY(maps->eraseCell(0, 0));
+    QVERIFY(maps->document().cell(0, 0).isEmpty());
+    QVERIFY(!maps->eraseCell(0, 0)); // already empty
+    QCOMPARE(maps->undoDepth(), 3);
+    QVERIFY(maps->undo());
+    QCOMPARE(maps->document().cell(0, 0), QStringLiteral("grass"));
+    QVERIFY(maps->redo());
+    QVERIFY(maps->document().cell(0, 0).isEmpty());
+    QVERIFY(maps->undo());
+    QCOMPARE(maps->document().cell(0, 0), QStringLiteral("grass"));
+    QCOMPARE(maps->redoDepth(), 1);
+
+    maps->selectTile(QString()); // Erase (empty cell)
+    QVERIFY(maps->eraseCell(3, 2));
+    QVERIFY(maps->document().cell(3, 2).isEmpty());
+    QVERIFY(maps->undo());
+    QCOMPARE(maps->document().cell(3, 2), QStringLiteral("grass"));
+
+    // Resizing keeps the overlapping cells and blanks the new ones.
+    QVERIFY2(maps->resizeMap(6, 5, &error), qPrintable(error));
+    QCOMPARE(maps->document().width, 6);
+    QCOMPARE(maps->document().height, 5);
+    QCOMPARE(maps->document().cells.size(), 30);
+    QCOMPARE(maps->document().cell(0, 0), QStringLiteral("grass"));
+    QCOMPARE(maps->document().cell(3, 2), QStringLiteral("grass"));
+    QVERIFY(maps->document().cell(5, 4).isEmpty());
+    QVERIFY(maps->undo()); // the resize is undoable too
+    QCOMPARE(maps->document().width, 4);
+    QCOMPARE(maps->document().height, 3);
+    QCOMPARE(maps->document().cell(3, 2), QStringLiteral("grass"));
+    QVERIFY(maps->redo());
+    QCOMPARE(maps->document().width, 6);
+    QCOMPARE(maps->document().height, 5);
+
+    // Zoom only changes the view, never the map.
+    const int zoomBefore = maps->zoom();
+    maps->zoomIn();
+    QCOMPARE(maps->zoom(), zoomBefore + 1);
+    auto *zoomLabel = win.findChild<QLabel *>(QStringLiteral("mapZoomLabel"));
+    QVERIFY(zoomLabel);
+    QCOMPARE(zoomLabel->text(), QStringLiteral("Zoom: %1%").arg((zoomBefore + 1) * 100));
+    maps->zoomOut();
+    QCOMPARE(maps->zoom(), zoomBefore);
+    QVERIFY(maps->isDirty());
+
+    // Saving writes assets/maps/garden.json and reloads identically.
+    QVERIFY2(maps->save(&error), qPrintable(error));
+    QVERIFY(!maps->isDirty());
+    QVERIFY(!workspace->isDirty());
+    QVERIFY(status->text().contains(QStringLiteral("saved")));
+    const QString mapPath = folder + QStringLiteral("/assets/maps/garden.json");
+    QVERIFY(QFileInfo::exists(mapPath));
+    const Project project = ProjectStore::open(folder).project;
+    TileMapDocument doc;
+    QString loadError;
+    QVERIFY2(loadMapDocument(project, QStringLiteral("garden"), &doc, &loadError),
+             qPrintable(loadError));
+    QCOMPARE(doc.name, QStringLiteral("Garden"));
+    QCOMPARE(doc.tileSize, 8);
+    QCOMPARE(doc.width, 6);
+    QCOMPARE(doc.height, 5);
+    QCOMPARE(doc.cell(0, 0), QStringLiteral("grass"));
+    QCOMPARE(doc.cell(3, 2), QStringLiteral("grass"));
+    QVERIFY(doc.cell(1, 1).isEmpty());
+
+    // A broken map file is reported, not silently treated as an empty map, and
+    // the other map still opens.
+    QVERIFY(writeBytes(folder + QStringLiteral("/assets/maps/a_broken.json"),
+                       QByteArray("{ not json")));
+    QString setError;
+    QVERIFY(maps->setProject(project, maps->sprites(), maps->palette(), &setError));
+    QVERIFY(anyContains(logLines(&win), QStringLiteral("Maps: cannot open assets/maps/a_broken.json")));
+    QCOMPARE(maps->currentStem(), QStringLiteral("garden"));
+    QCOMPARE(maps->document().cell(3, 2), QStringLiteral("grass"));
+    QCOMPARE(selector->count(), 2);
+
+    // Deleting removes the file and leaves no map open.
+    QVERIFY2(maps->deleteCurrentMap(&error), qPrintable(error));
+    QVERIFY(!maps->hasMap());
+    QVERIFY(!QFileInfo::exists(mapPath));
+    QVERIFY(!maps->isDirty());
+}
+
+void TestUi::audioPanelImportsAndRemovesSounds() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString folder = dir.filePath(QStringLiteral("game"));
+    QVERIFY(!makeProject(folder, QStringLiteral("Audio Test")).isEmpty());
+
+    MainWindow win;
+    win.show();
+    QVERIFY(win.openProjectAt(folder));
+
+    auto *workspace = win.findChild<Workspace *>();
+    auto *panel = workspace ? workspace->audioPanel() : nullptr;
+    QVERIFY(workspace && panel);
+    QVERIFY(panel->isOpen());
+    QCOMPARE(panel->soundCount(), 0);
+    QVERIFY(panel->sounds().isEmpty());
+
+    auto *list = win.findChild<QListWidget *>(QStringLiteral("audioList"));
+    auto *status = win.findChild<QLabel *>(QStringLiteral("audioStatus"));
+    auto *removeButton = win.findChild<QPushButton *>(QStringLiteral("audioRemoveButton"));
+    auto *nameEdit = win.findChild<QLineEdit *>(QStringLiteral("audioNameEdit"));
+    QVERIFY(list && status && removeButton && nameEdit);
+    QCOMPARE(list->count(), 0);
+    QVERIFY(!removeButton->isEnabled()); // nothing selected to remove
+
+    QCOMPARE(AudioPanel::suggestSoundName(QStringLiteral("C:/tmp/My Sound.WAV")),
+             QStringLiteral("my_sound"));
+
+    // Import a real PCM WAV from outside the project.
+    const QString source = dir.filePath(QStringLiteral("win.wav"));
+    QVERIFY(writeBytes(source, makeWav(22050, 1, 16, 2205)));
+    QString error;
+    QVERIFY2(panel->importWav(source, QStringLiteral("win"), &error), qPrintable(error));
+    QCOMPARE(panel->soundCount(), 1);
+    QCOMPARE(panel->sounds().first().id, QStringLiteral("assets/audio/win"));
+    QCOMPARE(panel->sounds().first().relative, QStringLiteral("assets/audio/win.wav"));
+    QVERIFY(panel->sounds().first().valid);
+    QCOMPARE(panel->sounds().first().info.rate, 22050);
+    QCOMPARE(panel->selectedId(), QStringLiteral("assets/audio/win"));
+    QVERIFY(QFileInfo::exists(folder + QStringLiteral("/assets/audio/win.wav")));
+    QCOMPARE(list->count(), 1);
+    QVERIFY2(list->item(0)->text().contains(QStringLiteral("assets/audio/win  -  OK")),
+             qPrintable(list->item(0)->text()));
+    QVERIFY(list->item(0)->text().contains(QStringLiteral("22050 Hz, mono, 16-bit PCM")));
+    QVERIFY(list->item(0)->toolTip().contains(QStringLiteral("play(\"assets/audio/win\")")));
+    QVERIFY2(status->text().contains(QStringLiteral("play(\"assets/audio/win\")")),
+             qPrintable(status->text()));
+    QVERIFY(status->property("preview").toString() != QStringLiteral("error"));
+    QVERIFY(removeButton->isEnabled());
+    QVERIFY(anyContains(logLines(&win), QStringLiteral("Audio: imported assets/audio/win.wav")));
+
+    // The original file stays where it was; the project has its own copy.
+    QVERIFY(QFileInfo::exists(source));
+
+    // Refusals explain themselves and change nothing.
+    QVERIFY(!panel->importWav(source, QStringLiteral("win"), &error));
+    QVERIFY2(error.contains(QStringLiteral("already exists")), qPrintable(error));
+    QVERIFY(status->property("preview").toString() == QStringLiteral("error"));
+    QVERIFY(anyContains(logLines(&win), QStringLiteral("Audio: A sound named \"win\" already exists")));
+    QCOMPARE(panel->soundCount(), 1);
+
+    QVERIFY(!panel->importWav(source, QStringLiteral("Bad Name!"), &error));
+    QVERIFY(error.contains(QStringLiteral("Sound name")));
+
+    const QString badSource = dir.filePath(QStringLiteral("bad.wav"));
+    QVERIFY(writeBytes(badSource, QByteArray("this is not a wav file")));
+    QVERIFY(!panel->importWav(badSource, QStringLiteral("bad"), &error));
+    QVERIFY2(error.contains(QStringLiteral("bad.wav")), qPrintable(error));
+    QCOMPARE(panel->soundCount(), 1);
+    QVERIFY(!QFileInfo::exists(folder + QStringLiteral("/assets/audio/bad.wav")));
+
+    // A broken file put in assets/audio by hand is listed as INVALID with the
+    // reason, and can be removed from the panel.
+    QVERIFY(writeBytes(folder + QStringLiteral("/assets/audio/broken.wav"),
+                       QByteArray("RIFF", 4)));
+    panel->refresh();
+    QCOMPARE(panel->soundCount(), 2);
+    QCOMPARE(list->count(), 2);
+    int brokenRow = -1;
+    for (int i = 0; i < list->count(); ++i) {
+        if (list->item(i)->data(Qt::UserRole).toString() == QStringLiteral("assets/audio/broken"))
+            brokenRow = i;
+    }
+    QVERIFY(brokenRow >= 0);
+    QVERIFY2(list->item(brokenRow)->text().contains(QStringLiteral("INVALID")),
+             qPrintable(list->item(brokenRow)->text()));
+    const QVector<SoundFile> allSounds = panel->sounds();
+    const SoundFile *broken = nullptr;
+    for (const SoundFile &s : allSounds) {
+        if (s.id == QStringLiteral("assets/audio/broken")) broken = &s;
+    }
+    QVERIFY(broken && !broken->valid && !broken->error.isEmpty());
+
+    QVERIFY2(panel->removeSoundById(QStringLiteral("assets/audio/broken"), &error),
+             qPrintable(error));
+    QCOMPARE(panel->soundCount(), 1);
+    QVERIFY(!QFileInfo::exists(folder + QStringLiteral("/assets/audio/broken.wav")));
+    QVERIFY(anyContains(logLines(&win), QStringLiteral("Audio: removed assets/audio/broken.wav")));
+
+    // Removing the last sound is confirmed in the Log and leaves an empty list.
+    QVERIFY2(panel->removeSoundById(QStringLiteral("assets/audio/win"), &error),
+             qPrintable(error));
+    QCOMPARE(panel->soundCount(), 0);
+    QCOMPARE(list->count(), 0);
+    QVERIFY(!QFileInfo::exists(folder + QStringLiteral("/assets/audio/win.wav")));
+    QVERIFY(status->text().contains(QStringLiteral("Removed assets/audio/win.wav")));
+    QVERIFY(!removeButton->isEnabled());
+    QVERIFY(anyContains(logLines(&win), QStringLiteral("Audio: removed assets/audio/win.wav")));
+
+    // Removing something that is not there fails with a clear message.
+    QVERIFY(!panel->removeSoundById(QStringLiteral("assets/audio/win"), &error));
+    QVERIFY(!error.isEmpty());
+}
+
+void TestUi::toolButtonsSwitchPages() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString folder = dir.filePath(QStringLiteral("game"));
+    QVERIFY(!makeProject(folder, QStringLiteral("Tools Test")).isEmpty());
+
+    MainWindow win;
+    win.show();
+    QVERIFY(win.openProjectAt(folder));
+
+    auto *workspace = win.findChild<Workspace *>();
+    auto *stack = win.findChild<QStackedWidget *>(QStringLiteral("toolStack"));
+    auto *editor = win.findChild<QPlainTextEdit *>(QStringLiteral("codeEditor"));
+    auto *codeTool = win.findChild<QToolButton *>(QStringLiteral("codeTool"));
+    auto *spriteTool = win.findChild<QToolButton *>(QStringLiteral("spriteTool"));
+    auto *mapTool = win.findChild<QToolButton *>(QStringLiteral("mapTool"));
+    auto *audioTool = win.findChild<QToolButton *>(QStringLiteral("audioTool"));
+    QVERIFY(workspace && stack && editor && codeTool && spriteTool && mapTool && audioTool);
+    QCOMPARE(workspace->currentTool(), Workspace::Tool::Code);
+    QVERIFY(stack->currentWidget() == editor->parentWidget());
+    QVERIFY(codeTool->isChecked());
+
+    spriteTool->click();
+    QCOMPARE(workspace->currentTool(), Workspace::Tool::Sprites);
+    QVERIFY(stack->currentWidget() == workspace->spriteEditor());
+    QVERIFY(spriteTool->isChecked());
+    QVERIFY(!codeTool->isChecked());
+
+    mapTool->click();
+    QCOMPARE(workspace->currentTool(), Workspace::Tool::Map);
+    QVERIFY(stack->currentWidget() == workspace->mapEditor());
+    QVERIFY(mapTool->isChecked());
+
+    audioTool->click();
+    QCOMPARE(workspace->currentTool(), Workspace::Tool::Audio);
+    QVERIFY(stack->currentWidget() == workspace->audioPanel());
+    QVERIFY(audioTool->isChecked());
+
+    // Switching tools never edits anything.
+    QVERIFY(!workspace->isDirty());
+
+    // Clicking the active tool again keeps it selected (auto-exclusive).
+    audioTool->click();
+    QCOMPARE(workspace->currentTool(), Workspace::Tool::Audio);
+    QVERIFY(audioTool->isChecked());
+
+    codeTool->click();
+    QCOMPARE(workspace->currentTool(), Workspace::Tool::Code);
+    QVERIFY(codeTool->isChecked());
+    QVERIFY(stack->currentWidget() == editor->parentWidget());
+
+    // Jumping to a line from the Problems list brings the Code page back.
+    mapTool->click();
+    workspace->goToLine(2);
+    QCOMPARE(workspace->currentTool(), Workspace::Tool::Code);
+    QVERIFY(stack->currentWidget() == editor->parentWidget());
+}
+
+void TestUi::autosaveRecoveryRestoresAndDiscardRemoves() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString folder = dir.filePath(QStringLiteral("game"));
+    QVERIFY(!makeProject(folder, QStringLiteral("Recovery Test")).isEmpty());
+
+    const Project project = ProjectStore::open(folder).project;
+    QVERIFY(project.isOpen());
+
+    const QString scriptPath = folder + QStringLiteral("/src/main.es");
+    const QString mapPath = folder + QStringLiteral("/assets/maps/garden.json");
+    const QString recoveryPath = folder + QStringLiteral("/.bravoge/recovery.json");
+    const QString originalScript = readAll(scriptPath);
+    QVERIFY(!originalScript.isEmpty());
+    QVERIFY(!QFileInfo::exists(recoveryPath));
+    const QString unsavedScript = originalScript + QStringLiteral("\n# unsaved autosave edit\n");
+
+    {
+        MainWindow win;
+        win.show();
+        QVERIFY(win.openProjectAt(folder));
+        auto *workspace = win.findChild<Workspace *>();
+        auto *editor = win.findChild<QPlainTextEdit *>(QStringLiteral("codeEditor"));
+        QVERIFY(workspace && editor);
+        QVERIFY(!workspace->isDirty());
+
+        // Nothing unsaved: autosave writes nothing.
+        QVERIFY(!workspace->autosaveNow());
+        QVERIFY(!QFileInfo::exists(recoveryPath));
+
+        // Unsaved work in all three places: script, sprite and a new map.
+        editor->setPlainText(unsavedScript);
+        auto *sprites = workspace->spriteEditor();
+        QVERIFY(sprites);
+        sprites->selectSprite(QStringLiteral("hero"));
+        sprites->selectColor(4);
+        sprites->setTool(SpriteEditor::Tool::Pencil);
+        QVERIFY(sprites->paintAt(1, 7));
+
+        auto *maps = workspace->mapEditor();
+        QVERIFY(maps);
+        QString error;
+        QVERIFY2(maps->createMap(QStringLiteral("Garden"), QStringLiteral("garden"), 4, 3, &error),
+                 qPrintable(error));
+        maps->selectTile(QStringLiteral("grass"));
+        QVERIFY(maps->paintCell(1, 1));
+        QVERIFY(workspace->isDirty());
+
+        QVERIFY(workspace->autosaveNow());
+        QVERIFY2(QFileInfo::exists(recoveryPath), qPrintable(recoveryPath));
+
+        // The autosave copy never replaces the real project files.
+        QCOMPARE(readAll(scriptPath), originalScript);
+        QVERIFY(!QFileInfo::exists(mapPath));
+        const QByteArray pngBefore = readBytes(folder + QStringLiteral("/assets/sprites.png"));
+        const QByteArray jsonBefore = readBytes(folder + QStringLiteral("/assets/sprites.json"));
+        QVERIFY(anyContains(logLines(&win),
+                            QStringLiteral("Autosave: keeping a recovery copy")));
+
+        // The copy names exactly what differs from the files on disk.
+        RecoveryState st;
+        QString rerr;
+        QVERIFY2(readRecovery(project, &st, &rerr), qPrintable(rerr));
+        QCOMPARE(st.script, unsavedScript);
+        QVERIFY(st.hasSprites);
+        QCOMPARE(st.palette.size(), 16);
+        QCOMPARE(st.maps.size(), 1);
+        QCOMPARE(st.maps.first().stem, QStringLiteral("garden"));
+        QString summary;
+        QVERIFY2(recoveryDiffersFromProject(project, st, &summary, &rerr), qPrintable(rerr));
+        QVERIFY2(summary.contains(QStringLiteral("src/main.es")), qPrintable(summary));
+        QVERIFY2(summary.contains(QStringLiteral("sprites")), qPrintable(summary));
+        QVERIFY2(summary.contains(QStringLiteral("maps/garden")), qPrintable(summary));
+
+        // A second autosave updates the copy and keeps the real files untouched.
+        QVERIFY(workspace->autosaveNow());
+        QCOMPARE(readAll(scriptPath), originalScript);
+        QCOMPARE(readBytes(folder + QStringLiteral("/assets/sprites.png")), pngBefore);
+        QCOMPARE(readBytes(folder + QStringLiteral("/assets/sprites.json")), jsonBefore);
+        QVERIFY(!QFileInfo::exists(mapPath));
+    }
+    // The window is gone without saving (as after a crash); the copy stays.
+
+    {
+        MainWindow win;
+        win.show();
+        answerModalBox(QStringLiteral("Recover"));
+        QVERIFY(win.openProjectAt(folder));
+
+        auto *workspace = win.findChild<Workspace *>();
+        auto *editor = win.findChild<QPlainTextEdit *>(QStringLiteral("codeEditor"));
+        QVERIFY(workspace && editor);
+
+        // Everything unsaved is back, in memory only.
+        QCOMPARE(editor->toPlainText(), unsavedScript);
+        QVERIFY(workspace->isDirty());
+        QVERIFY2(win.windowTitle().startsWith(QStringLiteral("* Recovery Test")),
+                 qPrintable(win.windowTitle()));
+        auto *sprites = workspace->spriteEditor();
+        QVERIFY(sprites && sprites->isDirty());
+        QCOMPARE(int(sprites->document().pixel(1, 7)), 4);
+        auto *maps = workspace->mapEditor();
+        QVERIFY(maps && maps->hasMap() && maps->isDirty());
+        QCOMPARE(maps->currentStem(), QStringLiteral("garden"));
+        QCOMPARE(maps->document().cell(1, 1), QStringLiteral("grass"));
+        QVERIFY(anyContains(logLines(&win), QStringLiteral("Recovery: restored")));
+        QVERIFY(QFileInfo::exists(recoveryPath)); // removed only by a save or discard
+        QCOMPARE(readAll(scriptPath), originalScript);
+        QVERIFY(!QFileInfo::exists(mapPath));
+
+        // Saving keeps the recovered work in the real files and drops the copy.
+        QAction *save = actionWithShortcut(&win, QKeySequence::Save);
+        QVERIFY(save);
+        QVERIFY(save->isEnabled());
+        save->trigger();
+        QVERIFY(!workspace->isDirty());
+        QVERIFY(!win.windowTitle().startsWith(QStringLiteral("*")));
+        QVERIFY(!QFileInfo::exists(recoveryPath));
+        QCOMPARE(readAll(scriptPath), unsavedScript);
+        QVERIFY(QFileInfo::exists(mapPath));
+
+        TileMapDocument savedMap;
+        QString loadError;
+        QVERIFY2(loadMapDocument(project, QStringLiteral("garden"), &savedMap, &loadError),
+                 qPrintable(loadError));
+        QCOMPARE(savedMap.cell(1, 1), QStringLiteral("grass"));
+        SpriteDocument savedDoc;
+        Palette savedPal;
+        QVERIFY2(loadSpriteDocument(project, &savedDoc, &savedPal, &loadError),
+                 qPrintable(loadError));
+        QCOMPARE(int(savedDoc.pixel(1, 7)), 4);
+
+        // Round two: unsaved script edit, autosaved, then the window is gone.
+        editor->setPlainText(unsavedScript + QStringLiteral("# second unsaved edit\n"));
+        QVERIFY(workspace->autosaveNow());
+        QVERIFY(QFileInfo::exists(recoveryPath));
+    }
+
+    {
+        // The user chooses Discard: the saved files open and the copy is gone.
+        MainWindow win;
+        win.show();
+        answerModalBox(QStringLiteral("Discard"));
+        QVERIFY(win.openProjectAt(folder));
+
+        auto *workspace = win.findChild<Workspace *>();
+        auto *editor = win.findChild<QPlainTextEdit *>(QStringLiteral("codeEditor"));
+        QVERIFY(workspace && editor);
+        QCOMPARE(editor->toPlainText(), unsavedScript);
+        QVERIFY(!workspace->isDirty());
+        QVERIFY(!win.windowTitle().startsWith(QStringLiteral("*")));
+        QVERIFY(!QFileInfo::exists(recoveryPath));
+        QVERIFY(anyContains(logLines(&win),
+                            QStringLiteral("Recovery: discarded the autosave copy")));
+        QVERIFY(!anyContains(logLines(&win), QStringLiteral("Recovery: restored")));
+        QVERIFY(!workspace->spriteEditor()->isDirty());
+        QVERIFY(!workspace->mapEditor()->isDirty());
+    }
+}
+
+void TestUi::realRuntimeAcceptsUiEditedExport() {
+    // Opt-in end-to-end check: edit a project only through the UI (sprite,
+    // map, sound, script), export it with Ctrl+E and let the real standalone
+    // Bravo validate and run the package. Set BRAVO_RUNTIME to a Bravo 0.1.0+.
+    const QString runtime = qEnvironmentVariable("BRAVO_RUNTIME").trimmed().isEmpty()
+                                ? qEnvironmentVariable("BRAVO_EXE").trimmed()
+                                : qEnvironmentVariable("BRAVO_RUNTIME").trimmed();
+    if (runtime.isEmpty() || !QFileInfo::exists(runtime))
+        QSKIP("Set BRAVO_RUNTIME to a Bravo 0.1.0+ runtime to run the UI-to-Bravo export check");
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString folder = dir.filePath(QStringLiteral("game"));
+    QVERIFY(!makeProject(folder, QStringLiteral("UI Runtime")).isEmpty());
+
+    MainWindow win;
+    win.show();
+    QVERIFY(win.openProjectAt(folder));
+
+    auto *workspace = win.findChild<Workspace *>();
+    auto *editor = win.findChild<QPlainTextEdit *>(QStringLiteral("codeEditor"));
+    auto *exportButton = win.findChild<QPushButton *>(QStringLiteral("exportButton"));
+    QVERIFY(workspace && editor && exportButton);
+
+    // Sprites: paint a pixel on the hero and add one new sprite.
+    auto *sprites = workspace->spriteEditor();
+    QVERIFY(sprites && sprites->hasDocument());
+    sprites->selectSprite(QStringLiteral("hero"));
+    sprites->selectColor(4);
+    sprites->setTool(SpriteEditor::Tool::Pencil);
+    QVERIFY(sprites->paintAt(1, 7));
+    QString error;
+    QVERIFY2(sprites->addSprite(QStringLiteral("flag"), 8, 8, &error), qPrintable(error));
+    sprites->selectColor(3);
+    const SpriteRect *flag = sprites->document().findSprite(QStringLiteral("flag"));
+    QVERIFY(flag);
+    QVERIFY(sprites->paintAt(flag->x, 0));
+
+    // Map: create and paint through the editor.
+    auto *maps = workspace->mapEditor();
+    QVERIFY(maps);
+    QVERIFY2(maps->createMap(QStringLiteral("Garden"), QStringLiteral("garden"), 5, 4, &error),
+             qPrintable(error));
+    maps->selectTile(QStringLiteral("grass"));
+    QVERIFY(maps->paintCell(0, 3));
+    QVERIFY(maps->paintCell(4, 3));
+    maps->selectTile(QStringLiteral("hero"));
+    QVERIFY(maps->paintCell(1, 1));
+    maps->selectTile(QStringLiteral("flag"));
+    QVERIFY(maps->paintCell(3, 1));
+
+    // Sound: import a PCM WAV from outside the project.
+    auto *audio = workspace->audioPanel();
+    QVERIFY(audio);
+    const QString wav = dir.filePath(QStringLiteral("win.wav"));
+    QVERIFY(writeBytes(wav, makeWav(22050, 1, 16, 441)));
+    QVERIFY2(audio->importWav(wav, QStringLiteral("win"), &error), qPrintable(error));
+
+    // Script that draws the edited assets.
+    const QString script = QStringLiteral(
+        "function init() {\n"
+        "    play(\"assets/audio/win\")\n"
+        "}\n"
+        "function draw() {\n"
+        "    clear(0)\n"
+        "    map_draw(\"garden\", 8, 8)\n"
+        "    sprite(\"hero\", 88, 24)\n"
+        "    sprite(\"flag\", 104, 24)\n"
+        "    text(4, 4, \"UI EXPORT\", 1)\n"
+        "}\n");
+    editor->setPlainText(script);
+    QVERIFY(workspace->isDirty());
+
+    // Ctrl+E saves everything and writes exports/<slug>.brv.
+    const Project project = ProjectStore::open(folder).project;
+    const QString packagePath = project.exportPackagePath();
+    QVERIFY(!QFileInfo::exists(packagePath));
+    answerModalBox(QStringLiteral("OK"));
+    QAction *exportAction = actionWithShortcut(&win, QKeySequence(QStringLiteral("Ctrl+E")));
+    QVERIFY(exportAction && exportAction->isEnabled());
+    exportAction->trigger();
+    QVERIFY2(QFileInfo::exists(packagePath), qPrintable(packagePath));
+    QVERIFY(!workspace->isDirty());
+    QVERIFY(QFileInfo::exists(folder + QStringLiteral("/assets/maps/garden.json")));
+    QVERIFY(QFileInfo::exists(folder + QStringLiteral("/assets/audio/win.wav")));
+
+    // The package carries the edits made in the editors.
+    QMap<QString, QByteArray> entries;
+    QString zipError;
+    QVERIFY2(readZip(readBytes(packagePath), &entries, &zipError), qPrintable(zipError));
+    QVERIFY(entries.contains(QStringLiteral("assets/maps/garden.json")));
+    QVERIFY(entries.contains(QStringLiteral("assets/audio/win.wav")));
+    QVERIFY(entries.contains(QStringLiteral("assets/sprites.png")));
+
+    auto run = [&](const QStringList &args) {
+        QProcess p;
+        p.start(runtime, args);
+        const bool finished = p.waitForFinished(30000);
+        if (!finished) p.kill();
+        return qMakePair(finished, p.exitCode());
+    };
+
+    const auto check = run({QStringLiteral("--check"), packagePath});
+    QVERIFY2(check.first, "bravo --check did not finish");
+    QVERIFY2(check.second == 0, "bravo --check rejected the package exported from the UI");
+
+    const QString ppm = dir.filePath(QStringLiteral("frame.ppm"));
+    const auto shot = run({QStringLiteral("--shot"), ppm, packagePath, QStringLiteral("--steps=8")});
+    QVERIFY2(shot.first, "bravo --shot did not finish");
+    QVERIFY2(shot.second == 0, "bravo --shot failed on the package exported from the UI");
+    const QByteArray frame = readBytes(ppm);
+    const QByteArray header("P6\n160 120\n255\n");
+    QVERIFY(frame.startsWith(header));
+    QCOMPARE(frame.size(), header.size() + 160 * 120 * 3);
+    // Not a blank frame: the map, sprites and text really rendered.
+    const QByteArray pixels = frame.mid(header.size());
+    const QByteArray first = pixels.left(3);
+    int different = 0;
+    for (int i = 0; i + 2 < pixels.size() && different < 10; i += 3)
+        if (pixels.mid(i, 3) != first) ++different;
+    QVERIFY(different >= 10);
 }
 
 QTEST_MAIN(TestUi)

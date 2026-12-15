@@ -3,12 +3,21 @@ cmake_minimum_required(VERSION 3.21)
 # ----------------------------------------------------------------- core library
 # Project + theme logic lives here, with no window code, so it can be tested
 # headlessly and reused later by an export/preview tool.
+# CRC-32 and raw deflate/inflate come from the zlib that already ships inside
+# Qt (Qt6::Core exports it under z_-prefixed names via Qt6::ZlibPrivate). That
+# is all PNG and the .brv ZIP container need, so no extra ZIP dependency and
+# no download: the build stays self-contained.
+find_package(Qt6 6.5 REQUIRED COMPONENTS ZlibPrivate)
+
 add_library(bravoge_core STATIC
     project/project.cpp
     project/recent_projects.cpp
     project/template_writer.cpp
     project/easyscript_lint.cpp
     project/preview.cpp
+    project/assets.cpp
+    project/package.cpp
+    project/recovery.cpp
     ui/theme.cpp
 )
 
@@ -17,10 +26,12 @@ target_include_directories(bravoge_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-target_link_libraries(bravoge_core PUBLIC Qt6::Core Qt6::Gui Qt6::Widgets)
+target_link_libraries(bravoge_core PUBLIC Qt6::Core Qt6::Gui Qt6::Widgets Qt6::ZlibPrivate)
 
-# Version 0.1.0: projects and saving (Stage 1), the EasyScript editor
-# (Stage 2) and live preview in the real Bravo runtime (Stage 3).
+# Version 0.2.0: projects and saving (Stage 1), the EasyScript editor
+# (Stage 2), live preview in the real Bravo runtime (Stage 3), validation and
+# .brv export (Stage 4), sprite and palette editor (Stage 5) and the map
+# editor, WAV import and autosave/recovery (Stage 6).
 set(BRAVOGE_VERSION_LABEL "${PROJECT_VERSION}")
 
 target_compile_definitions(bravoge_core PUBLIC
@@ -35,6 +46,9 @@ add_library(bravoge_ui STATIC
     ui/main_window.cpp
     ui/start_screen.cpp
     ui/workspace.cpp
+    ui/sprite_editor.cpp
+    ui/map_editor.cpp
+    ui/audio_panel.cpp
     ui/easyscript_highlighter.cpp
     ui/about_dialog.cpp
     ui/log_panel.cpp

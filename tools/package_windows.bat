@@ -9,7 +9,7 @@ setlocal
 
 set "ROOT=%~dp0.."
 set "TAG=%~1"
-if not defined TAG set "TAG=0.1.0"
+if not defined TAG set "TAG=0.2.0"
 
 set "VCVARS="
 for %%V in ("C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"

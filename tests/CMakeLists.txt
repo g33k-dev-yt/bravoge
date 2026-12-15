@@ -33,6 +33,12 @@ bravoge_add_test(test_lint)
 bravoge_add_test(test_theme)
 # Runtime discovery and the parser for Bravo's stderr messages.
 bravoge_add_test(test_preview)
+# Indexed PNG, sprites, maps, WAV inspection/import and sound names.
+bravoge_add_test(test_assets)
+# Validation rules, .brv writer/reader and (opt-in) the real Bravo runtime.
+bravoge_add_test(test_export)
+# Autosave recovery copy: format, staleness check and cleanup.
+bravoge_add_test(test_recovery)
 
 # The syntax highlighter lives in the UI library (QSyntaxHighlighter is QtGui),
 # so it links bravoge_ui like test_ui does.

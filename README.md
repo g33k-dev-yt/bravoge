@@ -7,22 +7,27 @@
 A desktop project manager and editor for games made for the **Bravo** virtual
 console: C++17, CMake and Qt 6 Widgets, built for Windows first.
 
-This is **version 0.1.0** (Stages 1-3 of the roadmap). It creates, opens and
+This is **version 0.2.0** (Stages 1-6 of the roadmap). It creates, opens and
 saves BravoGE projects, edits `src/main.es` in an EasyScript editor with syntax
-colouring, smart indentation and live checks, and runs the game (F5) in the
-**real Bravo runtime** - the same `bravo.exe` that plays `.brv` packages.
+colouring, smart indentation and live checks, runs the game (F5) in the
+**real Bravo runtime** - the same `bravo.exe` that plays `.brv` packages - and
+covers the rest of the 2D workflow in one place: a 16-colour palette view and
+pixel sprite editor, an 8x8 tile map editor with a whole-map preview, WAV
+sound import and autosave/recovery of unsaved work. **Export** (`Ctrl+E`)
+validates the project and writes a `.brv` package that standalone Bravo opens.
 BravoGE is not an interpreter and does not ship its own EasyScript VM.
-Sprites, maps, audio, autosave and `.brv` export are visible in the interface
-but disabled and labelled as planned; nothing pretends to work yet.
+Rooms, UI and 3D stay visible in the tool rail, disabled and labelled as
+planned; nothing pretends to work yet.
 
 ![BravoGE start screen](docs/screenshots/start.png)
 
-## What works in 0.1.0
+## What works in 0.2.0
 
 - **Start screen** - New Game, Open Project and Recent Projects (stored with
   `QSettings`, invalid entries disappear automatically, no crash on a missing
   folder). The headline reads *"Run your game anytime."* and a visible note
-  explains how preview works (F5, `BRAVO_RUNTIME`) and what is still planned.
+  explains how preview works (F5, `BRAVO_RUNTIME`) and what is still planned
+  (Rooms, UI and 3D).
 - **New Game** - asks for a game name and a parent folder, then creates only
   inside the chosen folder:
 
@@ -32,20 +37,28 @@ but disabled and labelled as planned; nothing pretends to work yet.
     README.md               short description of the project folder
     src/main.es             starter EasyScript program
     assets/palette.json     16 default colours (1..256 allowed)
-    assets/sprites/
-    exports/
+    assets/sprites.png      starter sprite sheet (8-bit indexed PNG, 256-colour slots)
+    assets/sprites.json     starter sprites: hero, gem, tile, grass (8x8 each)
+    assets/maps/            tile maps (*.json, one map per file)
+    assets/audio/           WAV sounds (play("assets/audio/<name>"))
+    exports/                finished .brv packages
   ```
 
+  `.bravoge/recovery.json` appears only while there is unsaved work (see
+  *Autosave and recovery* below); it is never exported.
   If any of those files already exist, nothing is overwritten: the dialog names
   the files that are in the way.
 - **Open Project** - validates the manifest (format id, format version, entry
   path, palette, paths that try to escape the project folder). On any error the
   currently open project stays open and the error explains what is wrong.
-- **Save** - writes `src/main.es` first, then the manifest and the palette, with
-  `QSaveFile` so a crash never leaves a half-written file. Unsaved changes show
-  as `*` in the window title; closing or switching projects asks
-  **Save / Discard / Cancel**. Cancel aborts the close/switch, and a failed save
-  keeps the window open.
+- **Save** - writes `src/main.es` first, then the changed assets (palette,
+  sprites sheet and `sprites.json`, the current map), then the manifest, with
+  `QSaveFile` so a crash never leaves a half-written file. Unsaved changes in
+  any tool show as `*` in the window title; closing or switching projects asks
+  **Save / Discard / Cancel** and says that unsaved script, sprites, palette
+  and maps will be lost. Cancel aborts the close/switch, and a failed save
+  keeps the window open. `Ctrl+S` saves everything; saving also removes the
+  autosave recovery copy.
 - **EasyScript editor** (Stage 2) - line numbers, a highlighted current line
   and a `Ln X, Col Y` position label.
   - **Syntax colouring** follows the Bravo lexer, not a second grammar:
@@ -101,10 +114,12 @@ but disabled and labelled as planned; nothing pretends to work yet.
     so the preview shows the game as the project describes it. Older Bravo
     runtimes still run the script with the default palette.
 - **Workspace** - top bar with the preview status, Save, Run, Stop and Export
-  (disabled, *planned* note next to it); left tool rail with Code active and
-  Sprites, Map, Audio, Rooms, UI and 3D disabled with `Planned` tooltips;
-  centre code editor; bottom **Errors & Log** panel with clickable problems and
-  a session log.
+  plus a visible **Export status** label (*Export: not built yet*, the built
+  file and size, *Export out of date - export again (Ctrl+E)*, *Export
+  refused: N error(s) - see Log*, *Export failed - see Log*). Left tool rail
+  with **Code**, **Sprites**, **Map** and **Audio** live; **Rooms**, **UI** and
+  **3D** disabled with `Planned` tooltips. Centre tool page; bottom **Errors
+  & Log** panel with clickable problems and a session log.
 - **Branding** - window title, About dialog, `.rc` metadata and the start screen
   all carry *BravoGE - A Moron Bytes Game Studio Product* by *Moron Bytes Game
   Studio*. The icon (pixel "B" with the Bravo lime spine and a pink editor
@@ -112,16 +127,146 @@ but disabled and labelled as planned; nothing pretends to work yet.
 
 ![BravoGE workspace](docs/screenshots/workspace.png)
 
-## What is planned (not in this version)
+### Export (Stage 4)
 
-- **Export (Stage 4)** - validation and `.brv` packaging. Export is disabled
-  and labelled *planned*.
-- **Sprites and palette editor (Stage 5)** - 256-slot palette view, pixel canvas
-  with pencil, eraser, fill, picker, undo/redo, saving `assets/sprites.png` and
-  `assets/sprites.json`.
-- **Map editor, WAV import, autosave (Stage 6)** - 8x8 tile maps, sound slots,
-  autosave and recovery.
-- **Rooms, UI, 3D** - later; the first version is a 2D console.
+**Export** (`Ctrl+E`, the button in the top bar or **Run > Export .brv...**)
+saves unsaved work first, validates the project and writes
+`exports/<slug>.brv` atomically. Exporting the unchanged project twice gives
+byte-identical packages.
+
+- **Validation** runs before anything is written; errors refuse the export and
+  leave an existing package untouched. Every problem is listed in the Log as
+  `ERROR  <file>: <message>` / `WARNING  ...`, the Export status says
+  *Export refused: N error(s) - see Log*, and a warning box lists the first
+  errors. Warnings (for example an unknown function name the runtime would
+  still tolerate) never block.
+- **What is checked**: manifest fields (id, title, entry, 160x120 screen),
+  palette (2..256 `#RRGGBB` entries), the entry script (empty, non-ASCII,
+  unclosed strings, unbalanced brackets, unclosed text through the same live
+  EasyScript checks), `assets/sprites.png` (8-bit indexed PNG that fits the
+  palette) and `assets/sprites.json` (valid names, rectangles inside the
+  sheet), every `assets/maps/*.json` (name, 8x8 tiles, dimensions, cell count,
+  sprite names that exist on the sheet) and every `assets/audio/**/*.wav`
+  (PCM, 8 or 16 bit, inside the file). Archive limits match Bravo's ZIP reader
+  (64 MiB archive, 128 MiB uncompressed, 32 MiB per file, 4096 entries).
+- **What is written**: a plain ZIP with no parent folder - `manifest.json`
+  (`format_version` 1, `api_version` 1, id `bravoge.<slug>`, title, entry,
+  screen, palette, optional `instr_limit`), `src/main.es`, the palette, the
+  sprite sheet and `sprites.json`, the maps and the sounds (the member name
+  without `.wav` is the `play()` id, e.g. `play("assets/audio/win")`).
+- **Success** shows *Export Complete* with the path, file count and size; the
+  Log records `Export: wrote <path> (N files, size, size uncompressed)` and
+  any warnings. Editing anything afterwards changes the visible status to
+  *Export out of date - export again (Ctrl+E)*.
+- **Proven against the real runtime**: `test_export` and `test_ui` have
+  opt-in end-to-end checks (`BRAVO_RUNTIME`) that run standalone
+  `bravo.exe --check <package>` and `bravo.exe --shot <frame.ppm> <package>`;
+  both the starter project and a game with edited sprites, a map, a sound and
+  a script pass. One test drives the whole chain through the window: paint a
+  sprite, add a sprite, paint a map, import a WAV, edit the script, press
+  `Ctrl+E`, then run the exported `.brv` in Bravo.
+
+### Sprites and palette (Stage 5)
+
+The **Sprites** tool edits `assets/sprites.png` and `assets/sprites.json`; the
+palette from `assets/palette.json` is always on screen next to the sheet.
+
+![BravoGE sprites tool](docs/screenshots/sprites.png)
+
+- **All 16 default colours are visible without opening a window**, eight per
+  row in two rows; larger palettes scroll inside the same box. A swatch's
+  tooltip says `Colour N: #RRGGBB (transparent index)` when it is the
+  transparent index, and the label under the grid always spells out the
+  selected colour: *Selected colour: 3 #FF5C8D* (with `(transparent)` added
+  for the transparent index). Colour never carries meaning alone.
+- **Pixel canvas** with a subtle grid, a visible outline around the selected
+  sprite and the other sprites dimmed. Tools: **Pencil**, **Eraser** (paints
+  the transparent index), **Fill** (flood fill limited to the selected
+  sprite's rectangle) and **Picker** (selects the colour under the cursor).
+  Right-click erases. Drawing is restricted to the selected sprite, so editing
+  one sprite can never change a neighbour or another asset; clicking outside
+  it is refused with a spoken reason.
+- **Sprite list** (`hero  -  8x8 at 0,0`): pick a sprite to draw on it, **New...**
+  adds an 8x8 sprite (the sheet grows to the right), **Rename...** and
+  **Remove** work on the name (pixels stay on the sheet; removing a name that a
+  map still uses is reported by export validation).
+- **Undo / Redo** (`Ctrl+Z` / `Ctrl+Y`) cover every pixel change, palette edit,
+  added/renamed/removed sprite, with a visible *Undo: N  |  Redo: M* count.
+- **Zoom** (`-`, `+`, `Fit`, `Ctrl` + mouse wheel), a status line that names
+  the selected sprite, tool and colour, and a **New Sprite** dialog that
+  refuses invalid or duplicate names with a reason.
+- **Save sprites** writes `assets/sprites.png` (8-bit indexed PNG using the
+  project palette) and `assets/sprites.json` (`sheet`, `transparent_index`,
+  `sprites{name:{x,y,w,h}}`) and the palette if it changed. A change marks the
+  work unsaved and refreshes the Map tool's tile picker at once, so new sprites
+  and colours appear there without reopening the project.
+- **Edit colour...** changes the RGB of the selected palette slot; the swatch,
+  the colour label, the canvas and the map tiles update immediately.
+- The saved sheet is loaded by Bravo in development mode and inside exported
+  `.brv` packages (covered by `test_export` and the opt-in real-runtime
+  checks above).
+
+### Maps, audio and autosave (Stage 6)
+
+**Map** edits `assets/maps/*.json`: 8x8 tiles from the project's sprite sheet.
+
+![BravoGE map tool](docs/screenshots/maps.png)
+
+- **Tile picker** lists *Erase (empty cell)* plus every sprite on the sheet
+  with its icon and size; the selected tile is named under the list (*Selected
+  tile: "gem" (8x8)*). A tile that is not on the sheet is shown as
+  `not on the sprite sheet` and refused with a reason.
+- **Canvas** shows one square per tile with a subtle grid (cells are
+  `tileSize x zoom`, default 24 px for 8 px tiles), left click paints, right
+  click erases. A **whole-map preview** always shows the full result scaled to
+  fit, next to the map size in tiles, cells, pixels and current zoom, and
+  updates while you paint. Unknown sprite names found in a hand-edited map
+  file are drawn with a red error tint and `?`.
+- **Map list**: **New map...** (name, file name, size 1..64 tiles per side,
+  validated), **Resize...** (keeps overlapping cells, blanks new ones),
+  **Delete map...** (asks first), **Save map**. Switching maps with unsaved
+  changes asks **Save / Discard / Cancel** first. Resizing and painting are
+  undoable; **Undo: N  |  Redo: M** is always visible.
+- A map file that cannot be read is reported in the Log with its file name
+  (*Maps: cannot open assets/maps/...*) instead of being silently treated as an
+  empty map; the other maps still open.
+- **Audio** (`AudioPanel`) imports WAV files into `assets/audio/<name>.wav`:
+  sound name (letters, digits, `_` and `-`), **Import WAV...**, **Remove
+  sound** (asks first). Every sound is listed as
+  `assets/audio/win  -  OK  -  22050 Hz, mono, 16-bit PCM  -  8.7 KB` or
+  `...  -  INVALID: <reason>  -  ...`; the tooltip and status line show the
+  exact call to use, `play("assets/audio/win")`. Import copies the file (the
+  original stays where it is), validates it before writing, and refuses an
+  existing name, an invalid name or a file that is not a PCM WAV with a
+  spoken reason, logged as `Audio: <message>`.
+
+![BravoGE audio tool](docs/screenshots/audio.png)
+
+- **Autosave and recovery**: 20 seconds after work becomes unsaved and then
+  every 20 seconds while it stays unsaved, BravoGE writes a recovery copy to
+  `.bravoge/recovery.json` inside the project folder. It holds the script text,
+  the dirty sprite sheet and palette, and the dirty maps, and it **never
+  replaces `src/main.es`, the palette, the sprites, a map or a sound**: the
+  files Bravo reads stay exactly as last saved. The Log notes once that the
+  recovery copy is kept.
+- When a project with a recovery copy is opened and the copy differs from the
+  saved files, a dialog **Recover Unsaved Work?** names what differs
+  (`src/main.es`, `sprites`, `palette`, `maps/<name>`) and offers **Recover**
+  (default) or **Discard** (Escape). Recovering puts the unsaved work back in
+  the editors in memory, marks the project dirty and logs
+  `Recovery: restored ...`; the files on disk change only when you save.
+  Discarding removes the copy and logs `Recovery: discarded the autosave copy`.
+  A stale copy (nothing differs from disk) is removed silently; an unreadable
+  one is logged as `Autosave copy ignored: <reason>` and removed. Saving drops
+  the copy.
+- Unsaved work is tracked for the script, the sprites and palette, and the
+  current map together; `Ctrl+S`, Run and Export save all of it.
+
+## What is still planned
+
+- **Rooms, UI, 3D** - later; they stay disabled on the tool rail with
+  `Planned` tooltips and are named as planned in the start screen footer and
+  the About dialog.
 
 The R36S handheld is supported by the Bravo runtime only, never by BravoGE.
 
@@ -173,7 +318,7 @@ Source\tools\package_windows.bat
 
 It builds in Release mode into `build-release/`, copies the exe and `assets/`
 into `dist/BravoGE/`, runs `windeployqt` so the folder needs no Qt install, and
-zips everything into `releases/BravoGE_Windows_0.1.0.zip`. Pass a tag as
+zips everything into `releases/BravoGE_Windows_0.2.0.zip`. Pass a tag as
 the first argument to name a different zip. `dist/` and `releases/` are not
 committed: the zip is attached to the GitHub release at
 <https://github.com/g33k-dev-yt/bravoge/releases>.
@@ -185,7 +330,7 @@ folder once. The portable folder does not bundle `bravo.exe`: install Bravo
 
 ## Tests
 
-`ctest --test-dir build --output-on-failure` runs six suites against the same
+`ctest --test-dir build --output-on-failure` runs nine suites against the same
 code the app links:
 
 | Suite | What it checks |
@@ -195,10 +340,20 @@ code the app links:
 | `test_theme` | the palette constants and that the stylesheet covers each of them |
 | `test_preview` | runtime discovery order (overrides, beside the app, install folders, `PATH`), that a bad override does not fall back, and the parser for Bravo's stderr messages (syntax errors, runtime errors with function names, dashes and paths with hyphens) |
 | `test_highlighter` | EasyScript colouring: keywords, literals, built-ins, function names, strings, comments, unterminated strings, user function calls staying plain |
-| `test_ui` | the real `MainWindow` offscreen: start-screen wording, planned tools and Export, the editor's indentation / braces / Tab / Ctrl+/ / cursor label, Run (F5) saving first and showing Bravo's errors in Problems and Log, stdout capture, Stop (Shift+F5), a missing runtime, closing the window stopping the preview, failed open keeping the project, and the close guard. Run and Stop are driven through `tests/fake_bravo.cpp`, a tiny stand-in runtime; one extra test runs against the installed Bravo when there is one and skips otherwise |
+| `test_assets` | CRC-32 and byte formatting, asset name rules, indexed PNG encode/decode (palette size, rows, CRC, bad signature / colour type / bit depth), the starter sheet, sprite JSON and map JSON round-trips, map file listing/deleting, WAV inspection (PCM 8/16-bit, stereo, RF64, truncated, wrong format) and sound import/removal rules |
+| `test_export` | validation rules for palette, script, sprites, maps and sounds, safe ZIP paths and hostile archives (traversal, duplicates, oversized, bad CRC, truncated), deterministic output, and that refused exports write nothing; an opt-in test runs the real `bravo.exe --check` / `--shot` on exported packages when `BRAVO_RUNTIME` is set |
+| `test_recovery` | the recovery copy path, write/read round-trip including sprites and maps, what differs from the project, stale and broken copies, removal, and that writing a copy never changes the project files |
+| `test_ui` | the real `MainWindow` offscreen: start-screen wording, the live tools and the still-planned rooms/UI/3D, the editor's indentation / braces / Tab / Ctrl+/ / cursor label, Run (F5) saving first and showing Bravo's errors in Problems and Log, stdout capture, Stop (Shift+F5), a missing runtime, closing the window stopping the preview, failed open keeping the project and the close guard; Export through the button and `Ctrl+E` (saves first, writes the package, is deterministic, refuses a broken script without overwriting and marks the package out of date after an edit); the sprite editor (pencil / eraser / fill / picker, selection boundaries, undo/redo, adding a sprite reaching the map tile picker, saving and reloading); palette swatches and colour editing; the map editor (creating, painting, refusing unknown tiles, undo/redo including resize, zoom, saving, broken map file, deleting); audio import and removal; tool switching; autosave, the recovery prompt, saving and discarding. Run and Stop are driven through `tests/fake_bravo.cpp`, a tiny stand-in runtime; one test runs against the installed Bravo when there is one and skips otherwise. With `BRAVO_RUNTIME` set, another test edits a project only through the window, exports it with `Ctrl+E`, and checks that standalone Bravo accepts and renders the package |
 
 The suites run headless (`QT_QPA_PLATFORM=offscreen`); on Windows they read
-system fonts from `C:/Windows/Fonts`.
+system fonts from `C:/Windows/Fonts`. To run the opt-in end-to-end checks
+against a real Bravo 0.1.0+ runtime:
+
+```bat
+set BRAVO_RUNTIME=C:\path\to\bravo.exe
+build\tests\test_export.exe realBravoAcceptsExportedPackages
+build\tests\test_ui.exe realRuntimeAcceptsUiEditedExport
+```
 
 ### Screenshots without a display
 
@@ -225,23 +380,31 @@ src/bravoge/
   bravoge.rc              Windows icon + version resource (ASCII only)
   project/
     project.cpp           Palette, Project (manifest), ProjectStore (create/open/save)
-    template_writer.cpp   starter src/main.es and project README
+    template_writer.cpp   starter src/main.es, starter sprites and project README
     recent_projects.cpp   QSettings recent list with pruning
     easyscript_lint.cpp   live non-parser checks, shared keyword/built-in lists
     preview.cpp           Bravo runtime discovery and stderr message parser
+    assets.cpp            CRC-32, asset names, indexed PNG, sprite/map documents, WAV check, sound files
+    package.cpp           project validation, .brv manifest, ZIP writer/reader, exportBrv
+    recovery.cpp          .bravoge/recovery.json read/write and project comparison
   ui/
     theme.cpp             palette colours, fonts, stylesheet, assets lookup
-    main_window.cpp       start screen <-> workspace, guards, commands, Run/Stop
+    main_window.cpp       start screen <-> workspace, guards, Save, Run/Stop, Export, recovery prompt
     start_screen.cpp      New Game, Open Project, Recent Projects
-    workspace.cpp         top bar, tool rail, CodeEditor, preview process, lint wiring
+    workspace.cpp         top bar, tool rail, CodeEditor, tool pages, preview process, lint, autosave, export status
+    sprite_editor.cpp     palette swatches and pixel canvas for assets/sprites.*
+    map_editor.cpp        tile picker, map canvas, whole-map preview
+    audio_panel.cpp       WAV import, sound list and removal
     easyscript_highlighter.cpp  EasyScript syntax colouring
     log_panel.cpp         Errors & Log tabs
     about_dialog.cpp      About
 include/bravoge/...       public headers
 assets/branding/          logo.png, logo.ico, bravoge_wordmark.png
-tests/                    CTest suites and fake_bravo.cpp
+tests/                    CTest suites (test_project, test_lint, test_theme, test_preview,
+                          test_highlighter, test_assets, test_export, test_recovery, test_ui)
+                          and fake_bravo.cpp
 tools/                    build_msvc.bat, package_windows.bat, make_branding.py, screenshot.cpp
-docs/screenshots/         images used in this README
+docs/screenshots/         start, workspace, sprites, maps, audio, about (used in this README)
 ```
 
 ## Project format (v1)
@@ -296,9 +459,10 @@ dialog.
 | 1 | App skeleton, project manager, saving guards, EasyScript editing with live checks | **done - beta 1.0.0** |
 | 2 | EasyScript editor: syntax colouring, smart indentation, Ctrl+/ comments, cursor position | **done - 0.1.0** |
 | 3 | Preview in the real Bravo runtime (Run / Stop), log capture, clickable runtime errors, out-of-date state | **done - 0.1.0** |
-| 4 | Validation and `.brv` export | next |
-| 5 | Sprite and palette editor | planned |
-| 6 | Map editor, WAV import, autosave and recovery | planned |
+| 4 | Validation and `.brv` export (`Ctrl+E`), checked against standalone Bravo | **done - 0.2.0** |
+| 5 | 16-colour palette view, pixel canvas, sprite list, saving `assets/sprites.png` + `assets/sprites.json` | **done - 0.2.0** |
+| 6 | 8x8 tile map editor with whole-map preview, WAV import, autosave and recovery | **done - 0.2.0** |
+| - | Rooms, UI and 3D | planned (disabled in the tool rail) |
 
 ---
 

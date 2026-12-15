@@ -1,5 +1,8 @@
 #include "ui/main_window.h"
 
+#include "bravoge/project/assets.h"
+#include "bravoge/project/package.h"
+#include "bravoge/project/recovery.h"
 #include "bravoge/ui/theme.h"
 #include "ui/about_dialog.h"
 #include "ui/log_panel.h"
@@ -9,6 +12,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QDateTime>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -22,13 +26,15 @@
 #include <QStackedWidget>
 #include <QStatusBar>
 
+#include <algorithm>
+
 namespace bravoge {
 
 namespace {
 // Exact product line required by the brief; \u2014 is the em dash.
 const char *kBaseTitle = "BravoGE \u2014 A Moron Bytes Game Studio Product";
 const char *kVersionNote =
-    "Version %1 - Stage 3: projects, EasyScript editing and preview in the Bravo runtime.";
+    "Version %1 - Stage 6: code, preview, sprites, maps, audio, autosave and .brv export.";
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
@@ -67,7 +73,8 @@ void MainWindow::buildActions() {
 
     m_saveAction = new QAction(QStringLiteral("&Save"), this);
     m_saveAction->setShortcut(QKeySequence::Save);
-    m_saveAction->setStatusTip(QStringLiteral("Save the game script and the project"));
+    m_saveAction->setStatusTip(
+        QStringLiteral("Save the script, sprites, palette, current map and the project"));
     connect(m_saveAction, &QAction::triggered, this, [this] { saveProject(); });
 
     m_closeAction = new QAction(QStringLiteral("&Close Project"), this);
@@ -84,6 +91,12 @@ void MainWindow::buildActions() {
     m_stopAction->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F5));
     m_stopAction->setStatusTip(QStringLiteral("Stop the running preview (Shift+F5)"));
     connect(m_stopAction, &QAction::triggered, this, &MainWindow::stopPreview);
+
+    m_exportAction = new QAction(QStringLiteral("&Export .brv..."), this);
+    m_exportAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+E")));
+    m_exportAction->setStatusTip(
+        QStringLiteral("Check the project and build the .brv game package (Ctrl+E)"));
+    connect(m_exportAction, &QAction::triggered, this, &MainWindow::exportProject);
 
     auto *quitAction = new QAction(QStringLiteral("E&xit"), this);
     quitAction->setShortcut(QKeySequence::Quit);
@@ -104,6 +117,8 @@ void MainWindow::buildActions() {
     auto *runMenu = menuBar()->addMenu(QStringLiteral("&Run"));
     runMenu->addAction(m_runAction);
     runMenu->addAction(m_stopAction);
+    runMenu->addSeparator();
+    runMenu->addAction(m_exportAction);
 
     auto *helpMenu = menuBar()->addMenu(QStringLiteral("&Help"));
     helpMenu->addAction(aboutAction);
@@ -126,6 +141,7 @@ void MainWindow::buildLayout() {
     connect(m_workspace, &Workspace::saveRequested, this, [this] { saveProject(); });
     connect(m_workspace, &Workspace::runRequested, this, &MainWindow::runPreview);
     connect(m_workspace, &Workspace::stopRequested, this, &MainWindow::stopPreview);
+    connect(m_workspace, &Workspace::exportRequested, this, &MainWindow::exportProject);
     connect(m_workspace, &Workspace::previewStateChanged, this, &MainWindow::updateProjectState);
     connect(m_workspace, &Workspace::dirtyChanged, this, [this](bool dirty) {
         m_dirty = dirty;
@@ -154,6 +170,7 @@ void MainWindow::updateProjectState() {
     m_closeAction->setEnabled(open);
     m_runAction->setEnabled(open && !previewing);
     m_stopAction->setEnabled(open && previewing);
+    m_exportAction->setEnabled(open);
     if (open) {
         m_statusLabel->setText(QStringLiteral("%1  |  %2")
                                    .arg(m_project.rootPath,
@@ -177,6 +194,57 @@ void MainWindow::setProject(const Project &project) {
     m_dirty = false;
     m_recent.add(project.rootPath);
     m_start->setRecentProjects(m_recent.list());
+
+    // An autosaved copy of unsaved work is offered, never applied silently and
+    // never written over the project files. The saved files stay as they are
+    // until the user saves.
+    if (recoveryExists(project)) {
+        RecoveryState state;
+        QString readError;
+        if (readRecovery(project, &state, &readError)) {
+            QString summary;
+            QString diffError;
+            if (recoveryDiffersFromProject(project, state, &summary, &diffError)) {
+                QMessageBox box(this);
+                box.setIcon(QMessageBox::Question);
+                box.setWindowTitle(QStringLiteral("Recover Unsaved Work?"));
+                box.setText(
+                    QStringLiteral("Project \"%1\" has an unsaved autosave copy.").arg(project.name));
+                box.setInformativeText(
+                    QStringLiteral("The autosave copy contains changes made after the last save: "
+                                   "%1.\n\nRecover them, or discard the copy and open the saved "
+                                   "files? Recovering does not change the files until you save.")
+                        .arg(summary));
+                auto *recover = box.addButton(QStringLiteral("Recover"), QMessageBox::AcceptRole);
+                auto *discard =
+                    box.addButton(QStringLiteral("Discard"), QMessageBox::DestructiveRole);
+                box.setDefaultButton(recover);
+                box.setEscapeButton(discard);
+                box.exec();
+                if (box.clickedButton() == recover) {
+                    m_workspace->applyRecoveryState(state);
+                    m_dirty = m_workspace->isDirty();
+                    m_workspace->logPanel()->addInfo(QStringLiteral(
+                        "Recovery: restored unsaved work from the autosave copy"));
+                } else {
+                    removeRecovery(project);
+                    m_workspace->logPanel()->addInfo(
+                        QStringLiteral("Recovery: discarded the autosave copy"));
+                }
+            } else {
+                // Nothing newer than the files on disk: the copy is stale.
+                removeRecovery(project);
+                if (!diffError.isEmpty())
+                    m_workspace->logPanel()->addError(
+                        QStringLiteral("Autosave copy ignored: ") + diffError);
+            }
+        } else {
+            m_workspace->logPanel()->addError(QStringLiteral("Autosave copy ignored: ") +
+                                              readError);
+            removeRecovery(project);
+        }
+    }
+
     refreshTitle();
     updateProjectState();
     m_workspace->focusEditor();
@@ -203,7 +271,8 @@ bool MainWindow::maybeSaveChanges() {
     box.setWindowTitle(QStringLiteral("Unsaved Changes"));
     box.setText(QStringLiteral("Project \"%1\" has unsaved changes.").arg(m_project.name));
     box.setInformativeText(
-        QStringLiteral("Save them now? Without saving, changes to src/main.es will be lost."));
+        QStringLiteral("Save them now? Without saving, changes to your script, sprites, palette "
+                       "and maps will be lost."));
     auto *save = box.addButton(QStringLiteral("Save"), QMessageBox::AcceptRole);
     auto *discard = box.addButton(QStringLiteral("Discard"), QMessageBox::DestructiveRole);
     auto *cancel = box.addButton(QStringLiteral("Cancel"), QMessageBox::RejectRole);
@@ -307,13 +376,21 @@ bool MainWindow::openProjectAt(const QString &path) {
 bool MainWindow::saveProject() {
     if (!m_project.isOpen()) return false;
 
-    // Script first: if the manifest cannot be written afterwards, the user's
-    // code is still safe on disk.
+    // Script first: if anything cannot be written afterwards, the user's code
+    // is still safe on disk. Assets (sprites, palette, the current map) come
+    // next, then the manifest.
     const ProjectStore::Result script =
         ProjectStore::saveScript(m_project, m_workspace->scriptText());
     if (!script.ok) {
         m_workspace->logPanel()->addError(script.error);
         QMessageBox::critical(this, QStringLiteral("Could Not Save"), script.error);
+        return false;
+    }
+
+    QString assetError;
+    if (!m_workspace->saveAssets(&assetError)) {
+        m_workspace->logPanel()->addError(assetError);
+        QMessageBox::critical(this, QStringLiteral("Could Not Save the Assets"), assetError);
         return false;
     }
 
@@ -324,12 +401,110 @@ bool MainWindow::saveProject() {
         return false;
     }
 
-    m_workspace->markSaved();
+    m_workspace->markSaved(); // also drops the autosave recovery copy
     m_dirty = false;
     refreshTitle();
     updateProjectState();
     log(QStringLiteral("Saved %1").arg(m_project.entryPath));
     return true;
+}
+
+void MainWindow::exportProject() {
+    if (!m_project.isOpen()) return;
+    // The package is built from what is in the editors, so unsaved work is
+    // written first. If the save fails nothing is exported.
+    if (m_dirty && !saveProject()) return;
+
+    const QString destination = m_project.exportPackagePath();
+    const ExportOutcome out = exportBrv(m_project, m_workspace->scriptText(), destination);
+
+    if (out.ok) {
+        log(QStringLiteral("Export: wrote %1 (%2 files, %3, %4 uncompressed)")
+                .arg(QDir::toNativeSeparators(out.packagePath))
+                .arg(out.files.size())
+                .arg(bytesText(out.archiveBytes), bytesText(out.uncompressedBytes)));
+        m_workspace->setExportStatus(
+            QStringLiteral("Export: %1 - %2 files, %3")
+                .arg(QFileInfo(out.packagePath).fileName())
+                .arg(out.files.size())
+                .arg(bytesText(out.archiveBytes)),
+            QDir::toNativeSeparators(out.packagePath), false, true);
+
+        QStringList warnings;
+        for (const ValidationIssue &issue : out.issues) {
+            if (issue.severity != ValidationIssue::Warning) continue;
+            const QString line = QStringLiteral("%1: %2").arg(issue.file, issue.message);
+            warnings << line;
+            m_workspace->logPanel()->addInfo(QStringLiteral("Export warning: ") + line);
+        }
+
+        QMessageBox box(this);
+        box.setIcon(QMessageBox::Information);
+        box.setWindowTitle(QStringLiteral("Export Complete"));
+        box.setText(QStringLiteral("The .brv package was built."));
+        QStringList details;
+        details << QStringLiteral("File: %1").arg(QDir::toNativeSeparators(out.packagePath));
+        details << QStringLiteral("%1 files - %2 - %3 uncompressed")
+                       .arg(out.files.size())
+                       .arg(bytesText(out.archiveBytes), bytesText(out.uncompressedBytes));
+        if (!warnings.isEmpty())
+            details << QStringLiteral("%1 warning(s); see the Log.").arg(warnings.size());
+        details << QStringLiteral("The same package opens in the standalone Bravo runtime.");
+        box.setInformativeText(details.join(QLatin1Char('\n')));
+        box.setStandardButtons(QMessageBox::Ok);
+        box.exec();
+        return;
+    }
+
+    const int errors = static_cast<int>(std::count_if(
+        out.issues.cbegin(), out.issues.cend(),
+        [](const ValidationIssue &i) { return i.severity == ValidationIssue::Error; }));
+
+    if (out.error.isEmpty()) {
+        // Validation refused: list every problem, write nothing.
+        QString firstError;
+        for (const ValidationIssue &issue : out.issues) {
+            const QString line =
+                QStringLiteral("%1  %2: %3")
+                    .arg(issue.severity == ValidationIssue::Error ? QStringLiteral("ERROR")
+                                                                  : QStringLiteral("WARNING"),
+                         issue.file, issue.message);
+            if (issue.severity == ValidationIssue::Error) {
+                m_workspace->logPanel()->addError(line);
+                if (firstError.isEmpty()) firstError = issue.message;
+            } else {
+                m_workspace->logPanel()->addInfo(line);
+            }
+        }
+        log(QStringLiteral("Export refused: %1 error(s) - nothing was written. Fix the problems "
+                           "listed above.")
+                .arg(errors));
+        m_workspace->setExportStatus(
+            QStringLiteral("Export refused: %1 error(s) - see Log").arg(errors),
+            firstError, true, false);
+
+        QMessageBox box(this);
+        box.setIcon(QMessageBox::Warning);
+        box.setWindowTitle(QStringLiteral("Export Refused"));
+        box.setText(QStringLiteral("Bravo would not run this project yet."));
+        QStringList shown;
+        for (const ValidationIssue &issue : out.issues) {
+            if (issue.severity != ValidationIssue::Error) continue;
+            shown << QStringLiteral("%1: %2").arg(issue.file, issue.message);
+            if (shown.size() >= 10) break;
+        }
+        if (errors > shown.size())
+            shown << QStringLiteral("... and %1 more (see the Log).").arg(errors - shown.size());
+        box.setInformativeText(shown.join(QLatin1Char('\n')));
+        box.setStandardButtons(QMessageBox::Ok);
+        box.exec();
+        return;
+    }
+
+    // Writing the file itself failed.
+    m_workspace->logPanel()->addError(QStringLiteral("Export: ") + out.error);
+    m_workspace->setExportStatus(QStringLiteral("Export failed - see Log"), out.error, true, false);
+    QMessageBox::critical(this, QStringLiteral("Export Failed"), out.error);
 }
 
 void MainWindow::closeProject() {
