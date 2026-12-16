@@ -15,6 +15,8 @@ namespace Theme {
 
 namespace {
 
+bool g_colourBlindSafe = false;
+
 // Kept in one place so the generated QSS below and the code that draws custom
 // widgets cannot drift apart.
 const char *kStyleSheet = R"QSS(
@@ -206,7 +208,27 @@ QFont makeMonoFont() {
 QFont uiFont() { return makeUiFont(); }
 QFont monoFont() { return makeMonoFont(); }
 
-QString styleSheet() { return QString::fromUtf8(kStyleSheet); }
+bool colourBlindSafe() { return g_colourBlindSafe; }
+void setColourBlindSafe(bool enabled) { g_colourBlindSafe = enabled; }
+
+QString styleSheet() {
+    QString qss = QString::fromUtf8(kStyleSheet);
+    if (g_colourBlindSafe) {
+        // Same replacements as the Theme:: accessors above, including the
+        // hover/disabled shades that belong to each state colour.
+        qss.replace(QStringLiteral("#B7F34C"), QStringLiteral("#56B4E9"));
+        qss.replace(QStringLiteral("#C8FF62"), QStringLiteral("#7FC9F2"));
+        qss.replace(QStringLiteral("#2A3320"), QStringLiteral("#1E2D3A"));
+        qss.replace(QStringLiteral("#6E7A5C"), QStringLiteral("#566677"));
+        qss.replace(QStringLiteral("#33402A"), QStringLiteral("#253647"));
+        qss.replace(QStringLiteral("#3A4A2A"), QStringLiteral("#29405A"));
+        qss.replace(QStringLiteral("#F2B66D"), QStringLiteral("#F0E442"));
+        qss.replace(QStringLiteral("#FF5C8D"), QStringLiteral("#CC79A7"));
+        qss.replace(QStringLiteral("#83C995"), QStringLiteral("#6FD3C7"));
+        qss.replace(QStringLiteral("#E57A72"), QStringLiteral("#F5A623"));
+    }
+    return qss;
+}
 
 QString assetsDirectory() {
     // Development: the build copies assets next to the exe. Fall back to the

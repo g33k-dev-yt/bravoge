@@ -42,6 +42,13 @@ bravoge_add_test(test_recovery)
 # Scene objects, built-in script presets, custom scripts and the generated
 # src/main.es code.
 bravoge_add_test(test_scene)
+# Rooms, UI / HUD and 3D wireframes: JSON files, code generation and, opt-in,
+# drawing the generated program in the real Bravo runtime.
+bravoge_add_test(test_extras)
+# 0.3.0 sidequest features: settings, colour-blind palette and contrast report,
+# crash bookkeeping, external file fingerprints, the windowless CLI and the
+# New Game templates.
+bravoge_add_test(test_features)
 
 # The syntax highlighter lives in the UI library (QSyntaxHighlighter is QtGui),
 # so it links bravoge_ui like test_ui does.

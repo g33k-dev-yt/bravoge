@@ -10,6 +10,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QIcon>
+#include <QLineEdit>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -25,6 +26,7 @@
 #include "bravoge/ui/theme.h"
 #include "ui/about_dialog.h"
 #include "ui/audio_panel.h"
+#include "ui/extras_editors.h"
 #include "ui/main_window.h"
 #include "ui/map_editor.h"
 #include "ui/sprite_editor.h"
@@ -129,10 +131,17 @@ int main(int argc, char **argv) {
     if (!assets.isEmpty())
         app.setWindowIcon(QIcon(assets + QStringLiteral("/branding/logo.png")));
 
+    // Demo projects live in a temporary folder so the screenshots never show a
+    // real user folder; BRAVOGE_SHOT_PROJECTS overrides where they are created
+    // (for example a short, neutral drive letter).
     QTemporaryDir projectsDir;
-    const QString other = writeProject(projectsDir.path(), QStringLiteral("Star Dodger"), QString());
+    const QString projectsPath = qEnvironmentVariable("BRAVOGE_SHOT_PROJECTS").isEmpty()
+                                     ? projectsDir.path()
+                                     : qEnvironmentVariable("BRAVOGE_SHOT_PROJECTS");
+    QDir().mkpath(projectsPath);
+    const QString other = writeProject(projectsPath, QStringLiteral("Star Dodger"), QString());
     const QString main = writeProject(
-        projectsDir.path(), QStringLiteral("Tiny Garden"),
+        projectsPath, QStringLiteral("Tiny Garden"),
         QStringLiteral("# Tiny Garden - made in BravoGE\n"
                        "let score = 0\n"
                        "\n"
@@ -214,7 +223,7 @@ int main(int argc, char **argv) {
         maps->paintCell(4, 3);
     }
 
-    const QString wav = QDir(projectsDir.path()).filePath(QStringLiteral("win.wav"));
+    const QString wav = QDir(projectsPath).filePath(QStringLiteral("win.wav"));
     if (writeDemoWav(wav)) audio->importWav(wav, QStringLiteral("win"), &error);
     workspace->saveAssets(&error);
 
@@ -238,7 +247,7 @@ int main(int argc, char **argv) {
     // opened through the normal open path.
     {
         const QString sceneFolder =
-            QDir(projectsDir.path()).filePath(Project::slugify(QStringLiteral("Tiny Garden Scene")));
+            QDir(projectsPath).filePath(Project::slugify(QStringLiteral("Tiny Garden Scene")));
         ProjectStore::Result r =
             ProjectStore::create(sceneFolder, QStringLiteral("Tiny Garden Scene"));
         if (r.ok) {
@@ -269,6 +278,41 @@ int main(int argc, char **argv) {
                     ws->selectObject(1);
                     wait(400);
                     if (!save(win, QDir(outDir).filePath(QStringLiteral("scene.png")))) ++failures;
+
+                    // 0.3.0: real Rooms, UI and 3D tools driven through their
+                    // editor methods, then captured on their own pages.
+                    RoomsEditor *rooms = ws->roomsEditor();
+                    UiEditor *ui = ws->uiEditor();
+                    ThreeDEditor *threeD = ws->threeDEditor();
+                    if (rooms && ui && threeD) {
+                        rooms->addRoom(QStringLiteral("Hall"));
+                        rooms->addRoom(QStringLiteral("Garden"));
+                        rooms->selectRoom(1);
+                        ws->selectTool(Workspace::Tool::Rooms);
+                        wait(300);
+                        if (!save(win, QDir(outDir).filePath(QStringLiteral("rooms.png")))) ++failures;
+
+                        ui->addElement(QStringLiteral("label"));
+                        if (auto *text = win.findChild<QLineEdit *>(QStringLiteral("uiTextEdit"))) {
+                            text->setText(QStringLiteral("SCORE"));
+                            QMetaObject::invokeMethod(text, "textEdited",
+                                                      Q_ARG(QString, QStringLiteral("SCORE")));
+                        }
+                        ui->addElement(QStringLiteral("panel"));
+                        ui->addElement(QStringLiteral("bar"));
+                        ui->selectElement(3);
+                        ws->selectTool(Workspace::Tool::Ui);
+                        wait(300);
+                        if (!save(win, QDir(outDir).filePath(QStringLiteral("ui.png")))) ++failures;
+
+                        threeD->addMesh(QStringLiteral("cube"));
+                        threeD->addMesh(QStringLiteral("pyramid"));
+                        threeD->addMesh(QStringLiteral("octa"));
+                        threeD->selectMesh(1);
+                        ws->selectTool(Workspace::Tool::ThreeD);
+                        wait(300);
+                        if (!save(win, QDir(outDir).filePath(QStringLiteral("three_d.png")))) ++failures;
+                    }
                 }
             }
         }

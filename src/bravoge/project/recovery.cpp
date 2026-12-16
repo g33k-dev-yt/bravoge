@@ -1,5 +1,7 @@
 #include "bravoge/project/recovery.h"
 
+#include "bravoge/project/extras.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -101,6 +103,14 @@ bool writeRecovery(const Project &project, const RecoveryState &state, QString *
             scripts.append(o);
         }
         root.insert(QStringLiteral("scripts"), scripts);
+    }
+
+    if (state.hasExtras) {
+        QJsonObject extras;
+        extras.insert(QStringLiteral("rooms"), state.roomsJson);
+        extras.insert(QStringLiteral("ui"), state.uiJson);
+        extras.insert(QStringLiteral("world3d"), state.world3dJson);
+        root.insert(QStringLiteral("extras"), extras);
     }
 
     const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
@@ -209,6 +219,28 @@ bool readRecovery(const Project &project, RecoveryState *state, QString *error) 
         out.scripts.append(cs);
     }
 
+    if (root.contains(QStringLiteral("extras"))) {
+        if (!root.value(QStringLiteral("extras")).isObject())
+            return fail(QStringLiteral("The autosave copy has an invalid extras entry."));
+        const QJsonObject extras = root.value(QStringLiteral("extras")).toObject();
+        const QString roomsJson = extras.value(QStringLiteral("rooms")).toString();
+        const QString uiJson = extras.value(QStringLiteral("ui")).toString();
+        const QString world3dJson = extras.value(QStringLiteral("world3d")).toString();
+        RoomsDoc rooms;
+        UiDoc ui;
+        World3D world;
+        QString extrasError;
+        if (!parseRoomsJson(roomsJson, &rooms, &extrasError) ||
+            !parseUiJson(uiJson, &ui, &extrasError) ||
+            !parseWorld3dJson(world3dJson, &world, &extrasError))
+            return fail(QStringLiteral("The autosave copy has broken Rooms / UI / 3D data: %1")
+                            .arg(extrasError));
+        out.hasExtras = true;
+        out.roomsJson = roomsJson;
+        out.uiJson = uiJson;
+        out.world3dJson = world3dJson;
+    }
+
     if (state) *state = out;
     return true;
 }
@@ -288,6 +320,23 @@ bool recoveryDiffersFromProject(const Project &project, const RecoveryState &sta
                 if (!isValidScriptId(id)) continue;
                 if (!kept.contains(id)) changed << QStringLiteral("scripts/%1").arg(id);
             }
+        }
+    }
+
+    if (state.hasExtras) {
+        const struct {
+            const QString &text;
+            const QString file;
+            const QString label;
+        } extrasRows[] = {
+            {state.roomsJson, roomsFilePath(project), QStringLiteral("rooms.json")},
+            {state.uiJson, uiFilePath(project), QStringLiteral("ui.json")},
+            {state.world3dJson, world3dFilePath(project), QStringLiteral("world3d.json")},
+        };
+        for (const auto &row : extrasRows) {
+            QString disk;
+            const bool read = !row.file.isEmpty() && readTextFile(row.file, &disk);
+            if (!read || disk != row.text) changed << row.label;
         }
     }
 

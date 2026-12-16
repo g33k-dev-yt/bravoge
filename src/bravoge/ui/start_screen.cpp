@@ -75,7 +75,7 @@ void StartScreen::buildUi() {
 
     // ---------------------------------------------------------------- hero
     // The headline is the required phrase; the paragraph below it says plainly
-    // how preview works and what is still planned, not hidden behind a tooltip.
+    // how preview works and which tools are live, not hidden behind a tooltip.
     auto *headline = new QLabel(QStringLiteral("Run your game anytime."), column);
     headline->setProperty("role", "h1");
     box->addWidget(headline);
@@ -98,7 +98,8 @@ void StartScreen::buildUi() {
                        "use another copy. The Scene view places objects on the 160x120 screen and "
                        "attaches scripts to them; sprites, maps, audio and .brv export (Ctrl+E) are "
                        "live too, and autosave keeps a recovery copy of unsaved work. Rooms, UI "
-                       "and 3D are planned."),
+                       "and 3D are real tools: rooms.json, ui.json and world3d.json feed the "
+                       "generated src/main.es."),
         column);
     note->setProperty("role", "note");
     note->setWordWrap(true);
@@ -206,12 +207,12 @@ void StartScreen::buildUi() {
     box->addSpacing(12);
 
     auto *footer = new QLabel(
-        QStringLiteral("Beta 0.2.1: place objects on the 160x120 scene at 4x (640x480), drag "
-                       "scripts onto them and BravoGE generates src/main.es; or write it by hand "
-                       "with live checks; draw sprites and the 16-colour palette; paint tile maps; "
-                       "import WAV sounds; run the game (F5) in the real Bravo runtime; export a "
-                       "checked .brv package (Ctrl+E) that standalone Bravo opens. Rooms, UI and 3D "
-                       "are planned."),
+        QStringLiteral("Beta 0.3.0: place objects on the 160x120 scene at 4x (640x480), drag "
+                       "scripts onto them and BravoGE generates src/main.es; edit Rooms, UI / HUD "
+                       "and 3D wireframes; write code with Find (Ctrl+F) and Replace (Ctrl+H); "
+                       "draw sprites and the 16-colour palette; paint tile maps; import WAV sounds; "
+                       "run the game (F5) in the real Bravo runtime; export a checked .brv package "
+                       "(Ctrl+E) that standalone Bravo opens. F1 lists every shortcut."),
         column);
     footer->setProperty("muted", true);
     footer->setWordWrap(true);

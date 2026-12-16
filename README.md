@@ -7,27 +7,34 @@
 A desktop project manager and editor for games made for the **Bravo** virtual
 console: C++17, CMake and Qt 6 Widgets, built for Windows first.
 
-This is **version 0.2.1 beta** (Stages 1-6 plus the scene system). It creates,
-opens and saves BravoGE projects in a Unity + PICO-8 style workspace: a
-**Scene view** of the 160x120 screen at exactly 4x (640x480, the R36S screen),
-objects you drag around, a script shelf you drag onto objects, an Inspector, a
-bottom Problems / Log dock with a console prompt and a Code tool where
-BravoGE's generated `src/main.es` or your hand-written scripts are edited with
-syntax colouring, smart indentation and live checks. It runs the game (F5) in
-the **real Bravo runtime** - the same `bravo.exe` that plays `.brv` packages -
-and covers the rest of the 2D workflow in one place: a 16-colour palette view
-and pixel sprite editor, an 8x8 tile map editor with a whole-map preview, WAV
-sound import and autosave/recovery of unsaved work. **Export** (`Ctrl+E`)
+This is **version 0.3.0 beta** (Stages 1-8 plus the G1-G14 sidequests). It
+creates, opens and saves BravoGE projects in a Unity + PICO-8 style workspace:
+a **Scene view** of the 160x120 screen at exactly 4x (640x480, the R36S
+screen), objects you drag around, a script shelf you drag onto objects, an
+Inspector, a bottom Problems / Log dock with a console prompt and a Code tool
+where BravoGE's generated `src/main.es` or your hand-written scripts are edited
+with syntax colouring, smart indentation and live checks. It runs the game (F5)
+in the **real Bravo runtime** - the same `bravo.exe` that plays `.brv`
+packages - and covers the rest of the workflow in one place: a 16-colour
+palette view and pixel sprite editor, an 8x8 tile map editor with a whole-map
+preview, WAV sound import, real **Rooms**, **UI** and **3D** editors whose data
+(`rooms.json`, `ui.json`, `world3d.json`) is compiled into the generated
+EasyScript, and autosave/recovery of unsaved work. **Export** (`Ctrl+E`)
 validates the project and writes a `.brv` package that standalone Bravo opens.
 BravoGE is not an interpreter and does not ship its own EasyScript VM.
-Rooms, UI and 3D stay visible in the tool rail, disabled and labelled as
-planned; nothing pretends to work yet.
+
+Every tool on the rail is live - nothing is disabled as "planned" any more.
+0.3.0 also adds Find/Replace (`Ctrl+F` / `Ctrl+H`), a Keyboard Shortcuts
+dialog (`F1`), **Settings** (Bravo runtime path, 100/125/150% interface scale,
+colour-blind-safe palette), a contrast report, Save Log to file, New Game
+templates, external file-change detection, a crash-report dialog, window-state
+memory and a `--validate` / `--version` / `--help` command line.
 
 ![BravoGE start screen](docs/screenshots/start.png)
 
-## What works in 0.2.1 beta
+## What works in 0.3.0 beta
 
-### Workspace and scene mode (0.2.1 beta)
+### Workspace and scene mode
 
 - **Layout** - top toolbar (Save, **Play** / Run, Stop, Export), far-left icon
   rail, left **PROJECT / ASSETS** dock (OBJECTS list, SCRIPTS shelf, asset
@@ -73,10 +80,15 @@ planned; nothing pretends to work yet.
 - **Start screen** - New Game, Open Project and Recent Projects (stored with
   `QSettings`, invalid entries disappear automatically, no crash on a missing
   folder). The headline reads *"Run your game anytime."* and a visible note
-  explains how preview works (F5, `BRAVO_RUNTIME`) and what is still planned
-  (Rooms, UI and 3D).
-- **New Game** - asks for a game name and a parent folder, then creates only
-  inside the chosen folder:
+  explains how preview works (F5, `BRAVO_RUNTIME`) and that Rooms, UI and 3D
+  are real tools feeding the generated `src/main.es`.
+- **New Game** - asks for a game name, a template and a parent folder, then
+  creates only inside the chosen folder. Three templates are offered:
+  **Starter - Hero and Gem** (the classic moving-hero starter), **Dodge -
+  Arcade** (a playable dodge game with `random()`, `draw()` and a `score`) and
+  **Empty - Plain Screen** (a minimal `clear(1)` program). The chosen
+  template's script becomes `src/main.es`; an unknown template id is refused
+  with `Unknown game template "<id>".`
 
   ```
   <Game>/
@@ -164,10 +176,11 @@ planned; nothing pretends to work yet.
   plus a visible **Export status** label (*Export: not built yet*, the built
   file and size, *Export out of date - export again (Ctrl+E)*, *Export
   refused: N error(s) - see Log*, *Export failed - see Log*). Left icon rail
-  with **Scene**, **Code**, **Sprites**, **Maps** and **Audio** live; **Rooms**,
-  **UI** and **3D** disabled under a SOON heading with `Planned - ...`
-  tooltips. Centre tool page; bottom **Problems / Log** panel with clickable
-  problems, a session log and a console prompt.
+  with **Scene**, **Code**, **Sprites**, **Maps**, **Audio**, **Rooms**,
+  **UI** and **3D** all live (every tool button is reachable by Tab, has an
+  accessible name and never says "Planned"). Centre tool page; bottom
+  **Problems / Log** panel with clickable problems, a session log and a
+  console prompt.
 - **Branding** - window title, About dialog, `.rc` metadata and the start screen
   all carry *BravoGE - A Moron Bytes Game Studio Product* by *Moron Bytes Game
   Studio*. The icon (pixel "B" with the Bravo lime spine and a pink editor
@@ -293,13 +306,15 @@ palette from `assets/palette.json` is always on screen next to the sheet.
 - **Autosave and recovery**: 20 seconds after work becomes unsaved and then
   every 20 seconds while it stays unsaved, BravoGE writes a recovery copy to
   `.bravoge/recovery.json` inside the project folder. It holds the script text,
-  the dirty sprite sheet and palette, and the dirty maps, and it **never
+  the dirty sprite sheet and palette, the dirty maps, the scene/scripts and the
+  dirty `rooms.json`, `ui.json` and `world3d.json`, and it **never
   replaces `src/main.es`, the palette, the sprites, a map or a sound**: the
   files Bravo reads stay exactly as last saved. The Log notes once that the
   recovery copy is kept.
 - When a project with a recovery copy is opened and the copy differs from the
   saved files, a dialog **Recover Unsaved Work?** names what differs
-  (`src/main.es`, `sprites`, `palette`, `maps/<name>`) and offers **Recover**
+  (`src/main.es`, `sprites`, `palette`, `maps/<name>`, `rooms.json`, `ui.json`,
+  `world3d.json`) and offers **Recover**
   (default) or **Discard** (Escape). Recovering puts the unsaved work back in
   the editors in memory, marks the project dirty and logs
   `Recovery: restored ...`; the files on disk change only when you save.
@@ -307,14 +322,118 @@ palette from `assets/palette.json` is always on screen next to the sheet.
   A stale copy (nothing differs from disk) is removed silently; an unreadable
   one is logged as `Autosave copy ignored: <reason>` and removed. Saving drops
   the copy.
-- Unsaved work is tracked for the script, the sprites and palette, and the
-  current map together; `Ctrl+S`, Run and Export save all of it.
+- Unsaved work is tracked for the script, the sprites and palette, the
+  current map, the scene/scripts and the rooms/UI/3D documents together;
+  `Ctrl+S`, Run and Export save all of it.
 
-## What is still planned
+### Rooms, UI and 3D (0.3.0 beta)
 
-- **Rooms, UI, 3D** - later; they stay disabled on the tool rail with
-  `Planned` tooltips and are named as planned in the start screen footer and
-  the About dialog.
+All three tools are real editors, saved next to `bravo.project.json` as
+`rooms.json`, `ui.json` and `world3d.json`. Their data is compiled into the
+generated `src/main.es` using only calls the Bravo runtime already has
+(`clear`, `rect`, `outline`, `text`, `line`, `map_draw`, ...), so the game you
+preview and export really contains them.
+
+![BravoGE Rooms tool](docs/screenshots/rooms.png)
+
+- **Rooms** (`rooms.json`, format `bravoge-rooms` v1) - add and name rooms,
+  give each a background colour, a tile map from `assets/maps` and a spawn
+  point, and add doorway exits (`x`, `y`, `w`, `h`, target room). The canvas
+  paints the room at 3x. The generated script keeps `room_current`, declares
+  `room_bgs` / `room_maps`, and in `update(dt)` checks the player object
+  against the current room's exits; overlapping an exit moves the player to
+  the target room's spawn point and switches room. Up to 64 rooms and 16
+  exits each; duplicate names, broken JSON, a wrong format/version or too many
+  entries are refused with a message.
+- **UI** (`ui.json`, format `bravoge-ui` v1) - HUD elements of type `label`
+  (`text(x, y, text, color)`), `panel` (`rect(x, y, w, h, color)`) and `bar`
+  (an `outline` meter filled from a game variable such as `score`, with a
+  maximum). Elements are drawn in `draw()` after everything else. Bar
+  variables are declared as `let score = 0` if the scripts do not already
+  define them. Up to 64 elements; invalid types or variable names are refused.
+- **3D** (`world3d.json`, format `bravoge-3d` v1) - wireframe meshes (`cube`,
+  `pyramid`, `octahedron`) with position, size and colour, a camera distance
+  (80..400) and an optional spin in `update()`. The generated script computes
+  the rotation and perspective projection and draws the edges with `line()`,
+  so the Bravo runtime renders it for real; the tool canvas shows the same
+  projection. Up to 16 meshes.
+- Editing any of the three marks the project unsaved, switches a plain project
+  into scene mode (generating `src/main.es`), refreshes live checks, and is
+  included in Save, autosave/recovery and Export validation (an exit to a
+  missing room is an error, a room map that does not exist is a warning).
+
+![BravoGE UI tool](docs/screenshots/ui.png)
+
+![BravoGE 3D tool](docs/screenshots/three_d.png)
+
+### G1-G14 sidequests (0.3.0 beta)
+
+- **Find and Replace** - `Ctrl+F` opens **Find / Replace** with a Find field,
+  **Find Next** and **Match case**; the search wraps around, reports `Found
+  "x".` or `"x" was not found.` and selects the match in the editor, switching
+  to the Code tool if needed. `Ctrl+H` adds the Replace field and **Replace
+  All**, which reports `Replaced N occurrence(s).` (or `Nothing to replace.`).
+- **Keyboard Shortcuts** - `F1` opens a read-only list of every shortcut:
+  `Ctrl+N/O/S/E`, `F5`, `Shift+F5`, `Ctrl+F`, `Ctrl+H`, `F1`, editor keys,
+  Problems/Log copy keys and menu accelerators.
+- **Settings** (menu action **Settings...**) - set the **Bravo runtime path**
+  (overrides discovery; a wrong path is reported, never silently skipped),
+  the **interface scale** (100%, 125% or 150%; saved in `QSettings` and applied
+  on the next start through `QT_SCALE_FACTOR`, and `--scale N` on the command
+  line overrides it), and the **colour-blind-safe palette**. The dialog says
+  plainly that a scale change needs a restart, and every save is logged.
+- **Contrast report** - a dialog showing the WCAG contrast ratio of every
+  palette colour against the background and panel for the standard palette and
+  for the colour-blind-safe palette, with `PASS`/`FAIL` against 4.5:1. Both
+  palettes pass on the surfaces the report checks.
+- **Colour-blind-safe colours** - a checkable menu action swaps the five
+  semantic colours (warm, lime, pink, success, error) and the stylesheet to a
+  colour-blind-safe set (warm `#F0E442`, lime `#56B4E9`, pink `#CC79A7`,
+  success `#6FD3C7`, error `#F5A623`), persists the choice and logs `Palette:
+  colour-blind-safe colours on` / `Palette: standard colours`.
+- **Save Log to file** - the **Save Log...** button in the dock header and the
+  **Save Log...** menu action write the whole session Log to a text file
+  atomically (`QSaveFile`) and report the path in the Log.
+- **Unsaved changes on every exit path** - closing the window, `Ctrl+Q`,
+  closing or switching projects with **Open Project**, picking another recent
+  project, **New Game** and opening a project from the command line all ask
+  **Save / Discard / Cancel** when work is unsaved; Cancel keeps everything as
+  it was and a failed save keeps the window open.
+- **External file changes** - every 2 seconds BravoGE fingerprints the project
+  files (`manifest`, palette, `objects.json`, `rooms.json`, `ui.json`,
+  `world3d.json`, sprites, `scripts/*.es`, `src/main.es`, maps, sounds). When
+  the project is clean it reloads and logs `Files changed on disk (changed:
+  src/main.es) - reloaded`; when you have unsaved work it warns once in the
+  Log (`... while you have unsaved work ...`) and keeps your text. Unchanged
+  projects cost nothing.
+- **Large files** - scripts over 200,000 characters pause the live check
+  instead of freezing the editor; the status says `large file (N KB) - live
+  check paused` and the Problems list shows a warning saying that Run or
+  Export still checks it with the Bravo runtime. Normal scripts resume live
+  checks immediately.
+- **Crash report dialog** - a session marker is written on start and cleared
+  on a clean exit. If the previous session died (a crash handler for
+  `std::terminate` and SIGSEGV/SIGABRT/SIGFPE/SIGILL, or a kill), the next
+  start shows **BravoGE Closed Unexpectedly** with the crash details and
+  **Save Report...**, **Copy Report** and **Close** buttons; the report is
+  shown once.
+- **Preview stop reliability** - Stop never blocks on a stuck process:
+  terminate first, kill after one second, and the Stop button/state guards
+  against double clicks; closing the project, switching projects or closing
+  the window stops the preview as well.
+- **Problems panel keyboard use** - arrow keys move through problems,
+  `Enter`/`Space` activates the focused problem (jumps to its line and brings
+  the Code tool back), `Ctrl+C` copies the selected rows (with the "Did you
+  mean" suggestion attached when there is one); in the Log tab `Ctrl+A`
+  selects every line and `Ctrl+C` copies them.
+- **Command line** - `BravoGE.exe --validate <project-folder-or-manifest>`
+  checks a project without opening a window and prints the project, every
+  issue and `OK: no errors, N warning(s), M file(s) would be packaged.` or
+  `FAILED: N error(s), M warning(s).` (exit 0 ok, 1 errors, 2 bad arguments).
+  `--version` / `-v` prints the version and `--help` / `-h` / `/?` prints
+  usage. `--scale 100|125|150` overrides the saved scale for one run.
+- **Window state** - window geometry and dock layout are saved on close and
+  restored on the next start.
 
 The R36S handheld is supported by the Bravo runtime only, never by BravoGE.
 
@@ -366,14 +485,14 @@ Source\tools\package_windows.bat
 
 It builds in Release mode into `build-release/`, copies the exe and `assets/`
 into `dist/BravoGE/`, runs `windeployqt` so the folder needs no Qt install, and
-zips everything into `releases/BravoGE_Windows_0.2.1.zip`. When NSIS is
+zips everything into `releases/BravoGE_Windows_0.3.0.zip`. When NSIS is
 installed (`%ProgramFiles(x86)%\NSIS\makensis.exe`) the same run also builds the
-Windows installer `releases/BravoGE_Setup_0.2.1.exe` from `tools/bravoge.nsi`.
+Windows installer `releases/BravoGE_Setup_0.3.0.exe` from `tools/bravoge.nsi`.
 Pass a tag as the first argument to name packages for a different version.
 `dist/` and `releases/` are not committed: both files are attached to the
 GitHub release at <https://github.com/g33k-dev-yt/bravoge/releases>.
 
-- **Installer (recommended)**: run `BravoGE_Setup_0.2.1.exe`. It installs
+- **Installer (recommended)**: run `BravoGE_Setup_0.3.0.exe`. It installs
   BravoGE with its Qt libraries into `%LOCALAPPDATA%\Programs\BravoGE` (no
   administrator prompt), adds a Start Menu shortcut and an optional desktop
   shortcut, and registers an uninstaller in *Apps & features*. Upgrading
@@ -393,8 +512,8 @@ GitHub release at <https://github.com/g33k-dev-yt/bravoge/releases>.
 
 ## Tests
 
-`ctest --test-dir build --output-on-failure` runs eleven suites against the same
-code the app links:
+`ctest --test-dir build --output-on-failure` runs thirteen suites against the
+same code the app links:
 
 | Suite | What it checks |
 | --- | --- |
@@ -408,7 +527,9 @@ code the app links:
 | `test_recovery` | the recovery copy path, write/read round-trip including sprites and maps, what differs from the project, stale and broken copies, removal, and that writing a copy never changes the project files |
 | `test_scene` | the scene core: objects, unique names, valid ids, presets, custom scripts (folder names, preset/duplicate refusal), attach / detach rules, deletion detaching from all objects, moving, drawing order, `generateMainScript` (stable output, every object declared, per-instance rewrites keep x/y and locals apart), `objects.json` round-trip and rejection of broken files, template sanity, and an opt-in test that runs the real Bravo on a generated script |
 | `test_scene_ui` | the real workspace offscreen in scene mode: plain project starts on Code with an editable script; Add Object and a first custom script switch to Scene mode and keep the old script as `main_backup`; the Inspector and Scene view edit the same object; presets / custom scripts / saving and reopening; broken `objects.json` falls back to plain mode; console commands; autosave, recovery and saving of scene + scripts |
-| `test_ui` | the real `MainWindow` offscreen: start-screen wording, the live tools and the still-planned rooms/UI/3D, the editor's indentation / braces / Tab / Ctrl+/ / cursor label, Run (F5) saving first and showing Bravo's errors in Problems and Log, stdout capture, Stop (Shift+F5), a missing runtime, closing the window stopping the preview, failed open keeping the project and the close guard; Export through the button and `Ctrl+E` (saves first, writes the package, is deterministic, refuses a broken script without overwriting and marks the package out of date after an edit); the sprite editor (pencil / eraser / fill / picker, selection boundaries, undo/redo, adding a sprite reaching the map tile picker, saving and reloading); palette swatches and colour editing; the map editor (creating, painting, refusing unknown tiles, undo/redo including resize, zoom, saving, broken map file, deleting); audio import and removal; tool switching; autosave, the recovery prompt, saving and discarding. Run and Stop are driven through `tests/fake_bravo.cpp`, a tiny stand-in runtime; one test runs against the installed Bravo when there is one and skips otherwise. With `BRAVO_RUNTIME` set, another test edits a project only through the window, exports it with `Ctrl+E`, and checks that standalone Bravo accepts and renders the package |
+| `test_extras` | the 0.3.0 extras: rooms / UI / 3D JSON round-trips and rejection of broken files, duplicate names and limits, saving the three files next to the manifest, code generation (`room_current`, `room_bgs`, `text(`, `outline(`, `line(`, `w3d_`), that the generated scripts pass the live lint and validate as a project, and an opt-in test that runs the real Bravo on a project with rooms, UI and a spinning mesh |
+| `test_features` | the 0.3.0 sidequests' core: `AppSettings` round-trip and bad-scale refusal, the contrast report passing for both palettes and the colour-blind palette switching theme colours, crash marker lifecycle and report files, the file fingerprint detecting changed/added/removed project files, the `--version`, `--help` and `--validate` CLI paths, the three template scripts being distinct and valid, and creating projects from a chosen template (including refusal of an unknown template) |
+| `test_ui` | the real `MainWindow` offscreen: start-screen wording, every tool live (including Rooms, UI and 3D - no "Planned" entries), the editor's indentation / braces / Tab / Ctrl+/ / cursor label, Run (F5) saving first and showing Bravo's errors in Problems and Log, stdout capture, Stop (Shift+F5), a missing runtime, closing the window stopping the preview, failed open keeping the project and the close guard; Export through the button and `Ctrl+E` (saves first, writes the package, is deterministic, refuses a broken script without overwriting and marks the package out of date after an edit); the sprite editor (pencil / eraser / fill / picker, selection boundaries, undo/redo, adding a sprite reaching the map tile picker, saving and reloading); palette swatches and colour editing; the map editor (creating, painting, refusing unknown tiles, undo/redo including resize, zoom, saving, broken map file, deleting); audio import and removal; tool switching; autosave, the recovery prompt, saving and discarding; Find/Replace via `Ctrl+F`/`Ctrl+H` and direct search (wrap, case, tool switch), the Shortcuts and Contrast Report dialogs, the Settings dialog persisting runtime path / 150% scale / colour-blind palette and showing the restart note, the colour-blind action, New Game choosing the `dodge` template and refusing bad input, Save Log writing every line, external changes reloading or warning once, the crash report dialog, keyboard copy/activate in Problems and Log, the Rooms/UI/3D editors adding elements and saving with the generated script, the large-script live-check pause, and every tool button being focusable with an accessible name. Run and Stop are driven through `tests/fake_bravo.cpp`, a tiny stand-in runtime; one test runs against the installed Bravo when there is one and skips otherwise. With `BRAVO_RUNTIME` set, another test edits a project only through the window, exports it with `Ctrl+E`, and checks that standalone Bravo accepts and renders the package; `test_extras` also runs the real Bravo on a rooms/UI/3D project |
 
 The suites run headless (`QT_QPA_PLATFORM=offscreen`); on Windows they read
 system fonts from `C:/Windows/Fonts`. To run the opt-in end-to-end checks
@@ -434,7 +555,10 @@ build\tools\bravoge_screenshot.exe docs\screenshots
 ```
 
 It uses a temporary `QSettings` ini file and temporary projects, so your real
-recent-projects list is left alone.
+recent-projects list is left alone. Set `BRAVOGE_SHOT_PROJECTS` to a folder to
+place the demo projects somewhere else (a short neutral path keeps personal
+paths out of the screenshots); the 0.3.0 set adds `rooms.png`, `ui.png` and
+`three_d.png` next to the earlier images.
 
 ## Project layout
 
@@ -453,6 +577,11 @@ src/bravoge/
     package.cpp           project validation, .brv manifest, ZIP writer/reader, exportBrv
     recovery.cpp          .bravoge/recovery.json read/write and project comparison
     scene.cpp             objects, presets, custom scripts, objects.json, generateMainScript
+    extras.cpp            rooms.json, ui.json, world3d.json documents, validation, EasyScript codegen
+    app_settings.cpp      QSettings wrapper (runtime path, 100/125/150% scale, colour-blind palette)
+    crash_log.cpp         session marker, crash report file, terminate/signal handlers
+    file_watch.cpp        project file fingerprint and change diff (external edits)
+    cli.cpp               --version / --help / --validate command line
   ui/
     theme.cpp             palette colours, fonts, stylesheet, assets lookup
     main_window.cpp       start screen <-> workspace, guards, Save, Run/Stop, Export, recovery prompt
@@ -466,6 +595,7 @@ src/bravoge/
     scene_view.cpp        4x scene stage, selection, drag-move, script drop
     project_panel.cpp     PROJECT / ASSETS dock: objects, script shelf, asset shortcuts
     inspector_panel.cpp   object name / sprite / position / scripts editor
+    extras_editors.cpp    RoomsEditor, UiEditor, ThreeDEditor with 160x120 projection canvases
     pixel_icons.cpp       pixel-art icon set drawn in code
     script_drag.h         MIME type for dragging scripts onto objects
     about_dialog.cpp      About
@@ -473,9 +603,10 @@ include/bravoge/...       public headers
 assets/branding/          logo.png, logo.ico, bravoge_wordmark.png
 tests/                    CTest suites (test_project, test_lint, test_theme, test_preview,
                           test_highlighter, test_assets, test_export, test_recovery, test_scene,
-                          test_ui, test_scene_ui) and fake_bravo.cpp
+                          test_extras, test_features, test_ui, test_scene_ui) and fake_bravo.cpp
 tools/                    build_msvc.bat, package_windows.bat, make_branding.py, screenshot.cpp
-docs/screenshots/         start, workspace, scene, code, sprites, maps, audio, about
+docs/screenshots/         start, workspace, scene, code, sprites, maps, audio, rooms, ui,
+                          three_d, about
 ```
 
 ## Project format (v1)
@@ -534,7 +665,8 @@ dialog.
 | 5 | 16-colour palette view, pixel canvas, sprite list, saving `assets/sprites.png` + `assets/sprites.json` | **done - 0.2.0** |
 | 6 | 8x8 tile map editor with whole-map preview, WAV import, autosave and recovery | **done - 0.2.0** |
 | 7 | Unity + PICO-8 workspace, 4x Scene view, objects, script shelf, Inspector, console, generated `src/main.es` | **done - 0.2.1 beta** |
-| - | Rooms, UI and 3D | planned (disabled in the tool rail) |
+| 8 | Real Rooms, UI and 3D editors (`rooms.json`, `ui.json`, `world3d.json`) compiled into `src/main.es` | **done - 0.3.0 beta** |
+| - | Sidequests G1-G14: Find/Replace, Shortcuts (F1), Settings, contrast report, colour-blind palette, Save Log, New Game templates, keyboard-only, window state, external changes, large-file guard, crash report, preview stop, Problems keyboard use, `--validate` CLI | **done - 0.3.0 beta** |
 
 ---
 

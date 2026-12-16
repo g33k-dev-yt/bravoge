@@ -2,6 +2,7 @@
 
 #include "bravoge/project/assets.h"
 #include "bravoge/project/easyscript_lint.h"
+#include "bravoge/project/extras.h"
 
 #include <QDir>
 #include <QFile>
@@ -363,6 +364,62 @@ void collectPackage(const Project &project, const QString &scriptText, QVector<Z
             }
             entries->append({member, bytes});
             totalBytes += bytes.size();
+        }
+    }
+
+    // ---- Rooms / UI / 3D editor data (rooms.json, ui.json, world3d.json)
+    // These files are authoring data: the generated src/main.es already carries
+    // the drawing code, so they are not packaged into the .brv. They are still
+    // validated so a broken file is reported before export.
+    {
+        // Extras parsers already prefix their message with the file name; the
+        // issue list adds the file itself, so avoid printing it twice.
+        auto stripFile = [](QString err, const QString &file) {
+            const QString prefix = file + QStringLiteral(": ");
+            if (err.startsWith(prefix)) err.remove(0, prefix.size());
+            return err;
+        };
+        const QString roomsPath = roomsFilePath(project);
+        if (!roomsPath.isEmpty() && QFileInfo::exists(roomsPath)) {
+            RoomsDoc rooms;
+            QString err;
+            if (!loadRooms(project, &rooms, &err)) {
+                error(QStringLiteral("rooms.json"), stripFile(err, QStringLiteral("rooms.json")));
+            } else {
+                QSet<int> ids;
+                for (const Room &room : rooms.rooms) ids.insert(room.id);
+                for (const Room &room : rooms.rooms) {
+                    if (!room.mapId.isEmpty()) {
+                        const QString mapp = QStringLiteral("assets/maps/%1.json").arg(room.mapId);
+                        if (!QFileInfo::exists(project.resolveInside(mapp)))
+                            warning(QStringLiteral("rooms.json"),
+                                    QStringLiteral("Room \"%1\" uses map \"%2\", but %3 does not exist.")
+                                        .arg(room.name, room.mapId, mapp));
+                    }
+                    for (const RoomExit &e : room.exits) {
+                        if (!ids.contains(e.targetRoomId))
+                            error(QStringLiteral("rooms.json"),
+                                  QStringLiteral("Room \"%1\" has an exit to room %2, which does not exist.")
+                                      .arg(room.name)
+                                      .arg(e.targetRoomId));
+                    }
+                }
+            }
+        }
+        const QString uiPath = uiFilePath(project);
+        if (!uiPath.isEmpty() && QFileInfo::exists(uiPath)) {
+            UiDoc ui;
+            QString err;
+            if (!loadUi(project, &ui, &err))
+                error(QStringLiteral("ui.json"), stripFile(err, QStringLiteral("ui.json")));
+        }
+        const QString w3dPath = world3dFilePath(project);
+        if (!w3dPath.isEmpty() && QFileInfo::exists(w3dPath)) {
+            World3D world;
+            QString err;
+            if (!loadWorld3d(project, &world, &err))
+                error(QStringLiteral("world3d.json"),
+                      stripFile(err, QStringLiteral("world3d.json")));
         }
     }
 

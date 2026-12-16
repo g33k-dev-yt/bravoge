@@ -25,9 +25,17 @@ public:
     void addError(const QString &text);
     void clearLog();
 
+    /// Every line currently in the Log tab (for "Save Log...").
+    QString fullLogText() const;
+    /// Copies the selected problem/log rows to the clipboard.
+    void copySelection();
+
 signals:
     /// A problem row was activated; the workspace jumps to this 1-based line.
     void diagnosticActivated(int line);
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     void refreshTabTitles();

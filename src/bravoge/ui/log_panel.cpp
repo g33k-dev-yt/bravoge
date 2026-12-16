@@ -2,7 +2,10 @@
 
 #include "bravoge/ui/theme.h"
 
+#include <QApplication>
+#include <QClipboard>
 #include <QDateTime>
+#include <QKeyEvent>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
@@ -34,7 +37,10 @@ LogPanel::LogPanel(QWidget *parent) : QWidget(parent) {
     m_problems->setFrameShape(QFrame::NoFrame);
     m_problems->setAlternatingRowColors(true);
     m_problems->setAccessibleName(QStringLiteral("Problems"));
-    m_problems->setToolTip(QStringLiteral("Click a problem to jump to that line in the code"));
+    m_problems->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_problems->setToolTip(QStringLiteral(
+        "Click a problem or press Enter to jump to its line; Ctrl+C copies the selected row"));
+    m_problems->installEventFilter(this);
     connect(m_problems, &QListWidget::itemActivated, this, [this](QListWidgetItem *item) {
         if (!item) return;
         const int line = item->data(Qt::UserRole).toInt();
@@ -51,6 +57,8 @@ LogPanel::LogPanel(QWidget *parent) : QWidget(parent) {
     m_log->setFrameShape(QFrame::NoFrame);
     m_log->setAlternatingRowColors(true);
     m_log->setAccessibleName(QStringLiteral("Log"));
+    m_log->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_log->installEventFilter(this);
 
     m_tabs->addTab(m_problems, QString());
     m_tabs->addTab(m_log, QStringLiteral("Log"));
@@ -110,5 +118,65 @@ void LogPanel::addError(const QString &text) {
 }
 
 void LogPanel::clearLog() { m_log->clear(); }
+
+QString LogPanel::fullLogText() const {
+    QStringList lines;
+    for (int i = 0; i < m_log->count(); ++i) lines << m_log->item(i)->text();
+    return lines.join(QLatin1Char('\n')) + (lines.isEmpty() ? QString() : QStringLiteral("\n"));
+}
+
+void LogPanel::copySelection() {
+    // Copy from whichever list has focus (or a selection): rows joined by newlines.
+    QListWidget *source = nullptr;
+    if (m_problems->hasFocus() || (m_tabs->currentIndex() == 0 && !m_problems->selectedItems().isEmpty()))
+        source = m_problems;
+    else if (!m_log->selectedItems().isEmpty() || m_log->hasFocus())
+        source = m_log;
+    else
+        source = m_tabs->currentIndex() == 0 ? m_problems : m_log;
+    QStringList lines;
+    for (QListWidgetItem *item : source->selectedItems()) {
+        QString text = item->text();
+        if (source == m_problems && !item->toolTip().isEmpty())
+            text += QStringLiteral("  [") + item->toolTip() + QStringLiteral("]");
+        lines << text;
+    }
+    if (lines.isEmpty() && source->currentItem()) lines << source->currentItem()->text();
+    if (!lines.isEmpty()) QApplication::clipboard()->setText(lines.join(QLatin1Char('\n')));
+}
+
+bool LogPanel::eventFilter(QObject *watched, QEvent *event) {
+    if (event->type() != QEvent::KeyPress) return QWidget::eventFilter(watched, event);
+    auto *key = static_cast<QKeyEvent *>(event);
+    if (watched == m_problems) {
+        if (key->matches(QKeySequence::Copy)) {
+            copySelection();
+            return true;
+        }
+        if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter ||
+            key->key() == Qt::Key_Space) {
+            QListWidgetItem *item = m_problems->currentItem();
+            if (item) {
+                const int line = item->data(Qt::UserRole).toInt();
+                if (line > 0) emit diagnosticActivated(line);
+            }
+            return true;
+        }
+    } else if (watched == m_log) {
+        const bool ctrl = (key->modifiers() & Qt::ControlModifier) != 0 &&
+                          (key->modifiers() & Qt::AltModifier) == 0;
+        if (key->matches(QKeySequence::Copy) ||
+            (key->key() == Qt::Key_C && ctrl)) {
+            copySelection();
+            return true;
+        }
+        if (key->matches(QKeySequence::SelectAll) ||
+            (key->key() == Qt::Key_A && ctrl)) {
+            m_log->selectAll();
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
 
 } // namespace bravoge

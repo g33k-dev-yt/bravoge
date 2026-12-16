@@ -35,6 +35,12 @@ struct RecoveryState {
     bool hasScene = false;
     QString sceneJson;
     QVector<CustomScript> scripts;
+    // Rooms / UI / 3D: the rooms.json, ui.json and world3d.json text when the
+    // editor holds unsaved changes to them.
+    bool hasExtras = false;
+    QString roomsJson;
+    QString uiJson;
+    QString world3dJson;
 };
 
 /// Absolute path of .bravoge/recovery.json inside the project folder, or an

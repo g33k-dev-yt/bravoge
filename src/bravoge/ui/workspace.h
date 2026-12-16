@@ -1,10 +1,12 @@
 #pragma once
 
+#include <QMap>
 #include <QProcess>
 #include <QVector>
 #include <QWidget>
 
 #include "bravoge/project/easyscript_lint.h"
+#include "bravoge/project/extras.h"
 #include "bravoge/project/project.h"
 #include "bravoge/project/recovery.h"
 #include "bravoge/project/scene.h"
@@ -21,6 +23,9 @@ namespace bravoge {
 
 class AudioPanel;
 class CodeEditor;
+class RoomsEditor;
+class UiEditor;
+class ThreeDEditor;
 class InspectorPanel;
 class LogPanel;
 class MapEditor;
@@ -45,8 +50,9 @@ class SpriteEditor;
 ///     in scripts/<id>.es and are edited in the Code tool.
 ///
 /// Preview always runs the real Bravo runtime (bravo.exe), never an
-/// interpreter inside BravoGE. Rooms, UI and 3D stay visible but disabled and
-/// labelled as planned.
+/// interpreter inside BravoGE. The Rooms, UI and 3D tools are real editors:
+/// they save rooms.json, ui.json and world3d.json, and the generated
+/// src/main.es draws the rooms, HUD and wireframe 3D scene with EasyScript.
 ///
 /// Unsaved work (script, scene, custom scripts, sprites, palette, the current
 /// map) is kept in memory and mirrored into .bravoge/recovery.json by
@@ -55,7 +61,7 @@ class Workspace : public QWidget {
     Q_OBJECT
 
 public:
-    enum class Tool { Scene, Code, Sprites, Map, Audio };
+    enum class Tool { Scene, Code, Sprites, Map, Audio, Rooms, Ui, ThreeD };
 
     explicit Workspace(QWidget *parent = nullptr);
     ~Workspace() override;
@@ -108,6 +114,34 @@ public:
     /// the reply that was logged. Nothing here is simulated: each command
     /// either does the real action or says it does not know the command.
     QString runConsoleCommand(const QString &line);
+
+    // ------------------------------------------------- rooms / UI / 3D (0.3.0)
+    RoomsEditor *roomsEditor() const { return m_roomsEditor; }
+    UiEditor *uiEditor() const { return m_uiEditor; }
+    ThreeDEditor *threeDEditor() const { return m_threeDEditor; }
+    const Extras &extras() const { return m_extras; }
+
+    /// Find / Replace in the active code editor. Returns true when a match was
+    /// selected, and the number of replacements for replaceAllInEditor.
+    void showFindReplace(bool replace);
+    bool findInEditor(const QString &needle, bool backwards = false, bool matchCase = false);
+    int replaceAllInEditor(const QString &needle, const QString &replacement,
+                           bool matchCase = false);
+
+    /// Writes every line of the Log to a UTF-8 text file.
+    QString logText() const;
+    bool saveLogToFile(const QString &path, QString *error = nullptr);
+
+    /// Runtime chosen in Settings (empty = automatic search).
+    void setRuntimeOverride(const QString &path) { m_runtimeOverride = path.trimmed(); }
+    QString runtimeOverride() const { return m_runtimeOverride; }
+
+    /// External-change detection: checks the project files against the
+    /// fingerprint remembered after the last open/save. Returns a list of
+    /// "changed: <file>" / "added: <file>" / "removed: <file>" rows and updates
+    /// the stored fingerprint; empty when nothing changed.
+    void rememberFingerprint();
+    QStringList checkExternalChanges();
 
     void selectTool(Tool tool);
     Tool currentTool() const { return m_tool; }
@@ -221,6 +255,7 @@ private:
     bool m_dirty = false;          // script OR scene OR sprites OR palette OR the current map
     bool m_scriptDirty = false;    // editor text (main in plain mode, or a custom/preset view)
     bool m_sceneDirty = false;     // scene objects or custom scripts structure/text
+    bool m_extrasDirty = false;    // rooms.json / ui.json / world3d.json
     bool m_loading = false;        // setPlainText while loading a project / recovery
     bool m_settingProject = false; // opening/clearing: never touch the recovery copy
     bool m_exportedOnce = false;
@@ -230,6 +265,9 @@ private:
     bool m_sceneMode = false; // objects.json exists (even with zero objects)
     Scene m_scene;
     QVector<CustomScript> m_customScripts;
+    Extras m_extras;
+    QMap<QString, QString> m_fingerprint;
+    QString m_runtimeOverride;
     int m_selectedObjectId = 0;
     QString m_editingCustom; // custom script open in the editor ("" = not editing one)
     QString m_editingPreset; // preset shown read-only in the editor ("" = none)
@@ -248,6 +286,9 @@ private:
     SpriteEditor *m_spriteEditor = nullptr;
     MapEditor *m_mapEditor = nullptr;
     AudioPanel *m_audioPanel = nullptr;
+    RoomsEditor *m_roomsEditor = nullptr;
+    UiEditor *m_uiEditor = nullptr;
+    ThreeDEditor *m_threeDEditor = nullptr;
     SceneView *m_sceneView = nullptr;
     ProjectPanel *m_projectPanel = nullptr;
     InspectorPanel *m_inspectorPanel = nullptr;
@@ -262,6 +303,9 @@ private:
     QToolButton *m_spriteTool = nullptr;
     QToolButton *m_mapTool = nullptr;
     QToolButton *m_audioTool = nullptr;
+    QToolButton *m_roomsTool = nullptr;
+    QToolButton *m_uiTool = nullptr;
+    QToolButton *m_threeDTool = nullptr;
     QTimer *m_autosaveTimer = nullptr;
 
     // Live checks and runtime output are kept apart: editing clears the

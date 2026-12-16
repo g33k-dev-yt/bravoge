@@ -89,7 +89,7 @@ AboutDialog::AboutDialog(QWidget *parent) : QDialog(parent) {
         QStringLiteral(
             "<p>A friendly place to make games for the Bravo virtual console:<br>"
             "projects, EasyScript, pixel art, maps and <b>.brv</b> export.</p>"
-            "<p><b>Beta 0.2.1.</b> Create, open and save projects in a Unity + PICO-8 style "
+            "<p><b>Beta 0.3.0.</b> Create, open and save projects in a Unity + PICO-8 style "
             "workspace: a Scene view of the 160x120 screen at exactly 4x (640x480), an object list, "
             "a script shelf you drag onto objects, an Inspector and a console prompt. BravoGE "
             "generates <b>src/main.es</b> from the scene, or you can write it by hand in the Code "
@@ -99,7 +99,10 @@ AboutDialog::AboutDialog(QWidget *parent) : QDialog(parent) {
             "(Ctrl+E) that opens in standalone Bravo. Autosave keeps a recovery copy of unsaved "
             "work without touching the real project files.</p>"
             "<p>Preview starts the same Bravo runtime that plays exported .brv packages - "
-            "BravoGE does not ship a separate interpreter. Rooms, UI and 3D are planned.</p>"),
+            "BravoGE does not ship a separate interpreter. Rooms, UI / HUD and 3D wireframes "
+            "are real tools (rooms.json, ui.json, world3d.json) whose data the generated "
+            "src/main.es draws in the runtime; Find / Replace, Settings, a contrast report, "
+            "colour-blind-safe colours and a crash report dialog are built in.</p>"),
         this);
     body->setWordWrap(true);
     body->setTextFormat(Qt::RichText);

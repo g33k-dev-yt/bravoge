@@ -3,7 +3,10 @@
 #include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
+#include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
+#include <QDialog>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -19,19 +22,24 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QStackedWidget>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTextBlock>
 #include <QTimer>
 #include <QToolButton>
 
+#include "bravoge/project/app_settings.h"
 #include "bravoge/project/assets.h"
+#include "bravoge/project/crash_log.h"
 #include "bravoge/project/package.h"
+#include "ui/extras_editors.h"
 #include "bravoge/project/preview.h"
 #include "bravoge/project/project.h"
 #include "bravoge/project/recovery.h"
 #include "bravoge/project/template_writer.h"
 #include "bravoge/ui/theme.h"
 #include "ui/audio_panel.h"
+#include "ui/log_panel.h"
 #include "ui/main_window.h"
 #include "ui/map_editor.h"
 #include "ui/sprite_editor.h"
@@ -103,6 +111,15 @@ private:
 QAction *actionWithShortcut(QWidget *root, const QKeySequence &shortcut) {
     for (QAction *a : root->findChildren<QAction *>()) {
         if (a->shortcut() == shortcut) return a;
+    }
+    return nullptr;
+}
+
+QAction *actionWithText(QWidget *root, const QString &needle) {
+    for (QAction *a : root->findChildren<QAction *>()) {
+        QString t = a->text();
+        t.remove(QLatin1Char('&'));
+        if (t.contains(needle)) return a;
     }
     return nullptr;
 }
@@ -199,6 +216,7 @@ class TestUi : public QObject {
 
 private slots:
     void initTestCase();
+    void init();
     void startScreenShowsRequiredContent();
     void startScreenExplainsPreviewAndPlan();
     void plannedToolsAndButtonsAreDisabled();
@@ -226,6 +244,18 @@ private slots:
     void toolButtonsSwitchPages();
     void autosaveRecoveryRestoresAndDiscardRemoves();
     void realRuntimeAcceptsUiEditedExport();
+    void findReplaceDialogsAndEditorSearch();
+    void shortcutsAndContrastDialogs();
+    void settingsDialogPersistsAndAppliesRuntime();
+    void colourBlindPaletteAction();
+    void newGameDialogCreatesTemplateProject();
+    void saveLogWritesEveryLine();
+    void externalChangesReloadOrWarn();
+    void pendingCrashReportDialog();
+    void problemsAndLogKeyboardCopy();
+    void roomsUiThreeDEditorsSaveAndGenerate();
+    void largeScriptPausesLiveCheck();
+    void keyboardFocusableTools();
 
 private:
     QString makeProject(const QString &folder, const QString &name);
@@ -239,6 +269,14 @@ void TestUi::initTestCase() {
     // throwaway ini file for the whole run.
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, QDir::tempPath());
+    Theme::apply(*qApp);
+}
+
+void TestUi::init() {
+    // Every test starts from the default Settings and the standard palette, so
+    // one test saving settings can never change what the next one sees.
+    saveAppSettings(AppSettings());
+    Theme::setColourBlindSafe(false);
     Theme::apply(*qApp);
 }
 
@@ -277,8 +315,8 @@ void TestUi::startScreenExplainsPreviewAndPlan() {
              "visible note explaining that preview is live is missing");
     QVERIFY2(hasLabelText(&win, QStringLiteral("BRAVO_RUNTIME"), true),
              "visible note about BRAVO_RUNTIME is missing");
-    QVERIFY2(hasLabelText(&win, QStringLiteral("planned"), true),
-             "visible note about planned features is missing");
+    QVERIFY2(hasLabelText(&win, QStringLiteral("Rooms, UI and 3D"), true),
+             "visible note about the Rooms / UI / 3D tools is missing");
 }
 
 void TestUi::plannedToolsAndButtonsAreDisabled() {
@@ -313,28 +351,21 @@ void TestUi::plannedToolsAndButtonsAreDisabled() {
     QVERIFY(exportStatus->text().contains(QStringLiteral("Export")));
     QVERIFY(exportStatus->text().contains(QStringLiteral("not built")));
 
-    // Stages 5-6: Sprites, Map and Audio are live tools on the rail.
-    for (const QString &name : {QStringLiteral("codeTool"), QStringLiteral("spriteTool"),
-                                 QStringLiteral("mapTool"), QStringLiteral("audioTool")}) {
+    // Every tool on the rail is live: Scene, Code, Sprites, Map, Audio,
+    // Rooms, UI and 3D. None says "Planned" and none is disabled.
+    for (const QString &name : {QStringLiteral("sceneTool"), QStringLiteral("codeTool"),
+                                 QStringLiteral("spriteTool"), QStringLiteral("mapTool"),
+                                 QStringLiteral("audioTool"), QStringLiteral("roomsTool"),
+                                 QStringLiteral("uiTool"), QStringLiteral("threeDTool")}) {
         auto *tool = win.findChild<QToolButton *>(name);
         QVERIFY2(tool, qPrintable(name + QStringLiteral(" missing")));
         QVERIFY2(tool->isEnabled(), qPrintable(name + QStringLiteral(" must be enabled")));
         QVERIFY2(!tool->toolTip().contains(QStringLiteral("Planned")),
                  qPrintable(name + QStringLiteral(" must not say Planned")));
     }
-
-    // Only Rooms, UI and 3D are still planned and visibly disabled.
-    for (const QString &tool : {QStringLiteral("Rooms"), QStringLiteral("UI"),
-                                 QStringLiteral("3D")}) {
-        QToolButton *found = nullptr;
-        for (QToolButton *b : win.findChildren<QToolButton *>()) {
-            if (b->text() == tool) found = b;
-        }
-        QVERIFY2(found, qPrintable(tool + QStringLiteral(" tool missing")));
-        QVERIFY2(!found->isEnabled(), qPrintable(tool + QStringLiteral(" must be disabled")));
-        QVERIFY2(found->toolTip().contains(QStringLiteral("Planned")),
-                 qPrintable(tool + QStringLiteral(" needs a 'Planned' tooltip")));
-    }
+    for (QToolButton *b : win.findChildren<QToolButton *>())
+        QVERIFY2(!b->toolTip().contains(QStringLiteral("Planned")),
+                 qPrintable(b->text() + QStringLiteral(" must not say Planned")));
 
     auto *code = win.findChild<QToolButton *>(QStringLiteral("codeTool"));
     QVERIFY(code);
@@ -1555,6 +1586,26 @@ void TestUi::toolButtonsSwitchPages() {
     QVERIFY(stack->currentWidget() == workspace->audioPanel());
     QVERIFY(audioTool->isChecked());
 
+    auto *roomsTool = win.findChild<QToolButton *>(QStringLiteral("roomsTool"));
+    auto *uiTool = win.findChild<QToolButton *>(QStringLiteral("uiTool"));
+    auto *threeDTool = win.findChild<QToolButton *>(QStringLiteral("threeDTool"));
+    QVERIFY(roomsTool && uiTool && threeDTool);
+
+    roomsTool->click();
+    QCOMPARE(workspace->currentTool(), Workspace::Tool::Rooms);
+    QVERIFY(stack->currentWidget() == workspace->roomsEditor());
+    QVERIFY(roomsTool->isChecked());
+
+    uiTool->click();
+    QCOMPARE(workspace->currentTool(), Workspace::Tool::Ui);
+    QVERIFY(stack->currentWidget() == workspace->uiEditor());
+    QVERIFY(uiTool->isChecked());
+
+    threeDTool->click();
+    QCOMPARE(workspace->currentTool(), Workspace::Tool::ThreeD);
+    QVERIFY(stack->currentWidget() == workspace->threeDEditor());
+    QVERIFY(threeDTool->isChecked());
+
     // Switching tools never edits anything.
     QVERIFY(!workspace->isDirty());
 
@@ -1733,6 +1784,599 @@ void TestUi::autosaveRecoveryRestoresAndDiscardRemoves() {
         QVERIFY(!workspace->spriteEditor()->isDirty());
         QVERIFY(!workspace->mapEditor()->isDirty());
     }
+}
+
+void TestUi::findReplaceDialogsAndEditorSearch() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString folder = dir.filePath(QStringLiteral("game"));
+    QVERIFY(!makeProject(folder, QStringLiteral("Find Test")).isEmpty());
+
+    MainWindow win;
+    win.show();
+    // Find/Replace wait for an open project.
+    QAction *findAction = actionWithShortcut(&win, QKeySequence(Qt::CTRL | Qt::Key_F));
+    QAction *replaceAction = actionWithShortcut(&win, QKeySequence(Qt::CTRL | Qt::Key_H));
+    QVERIFY(findAction && replaceAction);
+    QVERIFY(!findAction->isEnabled());
+    QVERIFY(!replaceAction->isEnabled());
+    QVERIFY(win.openProjectAt(folder));
+    QVERIFY(findAction->isEnabled());
+    QVERIFY(replaceAction->isEnabled());
+
+    auto *workspace = win.findChild<Workspace *>();
+    auto *editor = win.findChild<QPlainTextEdit *>(QStringLiteral("codeEditor"));
+    QVERIFY(workspace && editor);
+    QVERIFY(workspace->scriptText().contains(QStringLiteral("player_x")));
+
+    // Ctrl+F: the dialog finds text, reports it and selects it in the editor.
+    QString foundStatus;
+    QTimer findTimer;
+    QObject::connect(&findTimer, &QTimer::timeout, &win, [&]() {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog || dialog->objectName() != QLatin1String("findReplaceDialog")) return;
+        findTimer.stop();
+        auto *findEdit = dialog->findChild<QLineEdit *>(QStringLiteral("findEdit"));
+        auto *findButton = dialog->findChild<QPushButton *>(QStringLiteral("findNextButton"));
+        auto *replaceEdit = dialog->findChild<QLineEdit *>(QStringLiteral("replaceEdit"));
+        QPushButton *close = nullptr;
+        for (QPushButton *b : dialog->findChildren<QPushButton *>())
+            if (b->text() == QLatin1String("Close")) close = b;
+        if (!findEdit || !findButton || !replaceEdit || !close) {
+            dialog->reject();
+            return;
+        }
+        if (replaceEdit->isHidden()) foundStatus = QStringLiteral("hidden replace");
+        findEdit->setText(QStringLiteral("player_x"));
+        findButton->click();
+        for (QLabel *l : dialog->findChildren<QLabel *>())
+            if (l->text().contains(QStringLiteral("player_x"))) foundStatus = l->text();
+        close->click();
+    });
+    findTimer.start(25);
+    findAction->trigger();
+    QVERIFY2(foundStatus.contains(QStringLiteral("Found")), qPrintable(foundStatus));
+    QCOMPARE(editor->textCursor().selectedText(), QStringLiteral("player_x"));
+
+    // Ctrl+H: Replace All changes every occurrence and marks the project dirty.
+    QString replaceStatus;
+    bool replaceFieldVisible = false;
+    QTimer replaceTimer;
+    QObject::connect(&replaceTimer, &QTimer::timeout, &win, [&]() {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog || dialog->objectName() != QLatin1String("findReplaceDialog")) return;
+        replaceTimer.stop();
+        auto *findEdit = dialog->findChild<QLineEdit *>(QStringLiteral("findEdit"));
+        auto *replaceEdit = dialog->findChild<QLineEdit *>(QStringLiteral("replaceEdit"));
+        auto *replaceButton = dialog->findChild<QPushButton *>(QStringLiteral("replaceAllButton"));
+        QPushButton *close = nullptr;
+        for (QPushButton *b : dialog->findChildren<QPushButton *>())
+            if (b->text() == QLatin1String("Close")) close = b;
+        if (!findEdit || !replaceEdit || !replaceButton || !close) {
+            dialog->reject();
+            return;
+        }
+        replaceFieldVisible = replaceEdit->isVisible();
+        findEdit->setText(QStringLiteral("player_x"));
+        replaceEdit->setText(QStringLiteral("hero_x"));
+        replaceButton->click();
+        for (QLabel *l : dialog->findChildren<QLabel *>())
+            if (l->text().contains(QStringLiteral("Replaced"))) replaceStatus = l->text();
+        close->click();
+    });
+    replaceTimer.start(25);
+    replaceAction->trigger();
+    QVERIFY(replaceFieldVisible);
+    QVERIFY2(replaceStatus.contains(QStringLiteral("Replaced")), qPrintable(replaceStatus));
+    QVERIFY(workspace->isDirty());
+    QVERIFY(!workspace->scriptText().contains(QStringLiteral("player_x")));
+    QVERIFY(workspace->scriptText().contains(QStringLiteral("hero_x")));
+
+    // Direct search: match case, wrap-around, backwards and tool switching.
+    QVERIFY(!workspace->findInEditor(QStringLiteral("HERO_X"), false, true));
+    QVERIFY(workspace->findInEditor(QStringLiteral("HERO_X"), false, false));
+    QVERIFY(workspace->findInEditor(QStringLiteral("hero_x"), true, true));
+    workspace->selectTool(Workspace::Tool::Sprites);
+    QVERIFY(workspace->findInEditor(QStringLiteral("hero_x")));
+    QCOMPARE(workspace->currentTool(), Workspace::Tool::Code);
+    const int replaced = workspace->replaceAllInEditor(QStringLiteral("hero_x"), QStringLiteral("hero_y"));
+    QVERIFY(replaced > 0);
+    QVERIFY(!workspace->scriptText().contains(QStringLiteral("hero_x")));
+    QVERIFY(workspace->scriptText().contains(QStringLiteral("hero_y")));
+}
+
+void TestUi::shortcutsAndContrastDialogs() {
+    MainWindow win;
+    win.show();
+    QAction *f1 = actionWithShortcut(&win, QKeySequence(Qt::Key_F1));
+    QVERIFY(f1 && f1->isEnabled());
+
+    QString keys;
+    QTimer shortcutsTimer;
+    QObject::connect(&shortcutsTimer, &QTimer::timeout, &win, [&]() {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog || dialog->objectName() != QLatin1String("shortcutsDialog")) return;
+        shortcutsTimer.stop();
+        if (auto *list = dialog->findChild<QPlainTextEdit *>(QStringLiteral("shortcutsList")))
+            keys = list->toPlainText();
+        dialog->reject();
+    });
+    shortcutsTimer.start(25);
+    f1->trigger();
+    QVERIFY2(keys.contains(QStringLiteral("Ctrl+F")), qPrintable(keys));
+    QVERIFY(keys.contains(QStringLiteral("Ctrl+H")));
+    QVERIFY(keys.contains(QStringLiteral("F5")));
+    QVERIFY(keys.contains(QStringLiteral("Shift+F5")));
+    QVERIFY(keys.contains(QStringLiteral("F1")));
+    QVERIFY(keys.contains(QStringLiteral("Ctrl+C in Problems")));
+
+    QAction *contrast = actionWithText(&win, QStringLiteral("Contrast Report"));
+    QVERIFY(contrast && contrast->isEnabled());
+    QString report;
+    QTimer contrastTimer;
+    QObject::connect(&contrastTimer, &QTimer::timeout, &win, [&]() {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog || dialog->objectName() != QLatin1String("contrastDialog")) return;
+        contrastTimer.stop();
+        if (auto *view = dialog->findChild<QPlainTextEdit *>(QStringLiteral("contrastReportText")))
+            report = view->toPlainText();
+        dialog->reject();
+    });
+    contrastTimer.start(25);
+    contrast->trigger();
+    QVERIFY2(report.contains(QStringLiteral("PASS")), qPrintable(report));
+    QVERIFY(report.contains(QStringLiteral("4.5")));
+    QVERIFY(!report.contains(QStringLiteral("FAIL")));
+}
+
+void TestUi::settingsDialogPersistsAndAppliesRuntime() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString folder = dir.filePath(QStringLiteral("game"));
+    QVERIFY(!makeProject(folder, QStringLiteral("Settings Test")).isEmpty());
+
+    MainWindow win;
+    win.show();
+    QVERIFY(win.openProjectAt(folder));
+    auto *workspace = win.findChild<Workspace *>();
+    QVERIFY(workspace);
+    QAction *settingsAction = actionWithText(&win, QStringLiteral("Settings"));
+    QVERIFY(settingsAction && settingsAction->isEnabled());
+
+    const QString runtimePath = QStringLiteral("C:/Games/Fake/bravo.exe");
+    bool settingsSeen = false;
+    bool infoSeen = false;
+    QTimer timer;
+    QObject::connect(&timer, &QTimer::timeout, &win, [&]() {
+        QWidget *w = QApplication::activeModalWidget();
+        if (!w) return;
+        // QMessageBox is a QDialog: check it first.
+        if (auto *box = qobject_cast<QMessageBox *>(w)) {
+            infoSeen = true;
+            box->accept();
+            timer.stop();
+            return;
+        }
+        if (auto *dialog = qobject_cast<QDialog *>(w)) {
+            if (dialog->objectName() != QLatin1String("settingsDialog")) return;
+            settingsSeen = true;
+            auto *runtime = dialog->findChild<QLineEdit *>(QStringLiteral("settingsRuntimePath"));
+            auto *scale = dialog->findChild<QComboBox *>(QStringLiteral("settingsScale"));
+            auto *cb = dialog->findChild<QCheckBox *>(QStringLiteral("settingsColourBlind"));
+            if (!runtime || !scale || !cb) {
+                dialog->reject();
+                return;
+            }
+            runtime->setText(runtimePath);
+            const int idx = scale->findData(150);
+            scale->setCurrentIndex(idx >= 0 ? idx : 0);
+            cb->setChecked(true);
+            dialog->accept();
+            return;
+        }
+    });
+    timer.start(25);
+    win.showSettings();
+    timer.stop();
+    QVERIFY(settingsSeen);
+    QVERIFY2(infoSeen, "restart note for the 150% scale was not shown");
+
+    const AppSettings saved = loadAppSettings();
+    QCOMPARE(saved.runtimePath, runtimePath);
+    QCOMPARE(saved.uiScalePercent, 150);
+    QCOMPARE(saved.colourBlindSafe, true);
+    QCOMPARE(workspace->runtimeOverride(), runtimePath);
+    QVERIFY(Theme::colourBlindSafe());
+    QVERIFY(anyContains(logLines(&win), QStringLiteral("Settings saved")));
+    QVERIFY(anyContains(logLines(&win), QStringLiteral("150%")));
+
+    // Back to defaults so the other tests see the standard setup.
+    saveAppSettings(AppSettings());
+    Theme::setColourBlindSafe(false);
+    Theme::apply(*qApp);
+}
+
+void TestUi::colourBlindPaletteAction() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString folder = dir.filePath(QStringLiteral("game"));
+    QVERIFY(!makeProject(folder, QStringLiteral("Colour Test")).isEmpty());
+
+    MainWindow win;
+    win.show();
+    QVERIFY(win.openProjectAt(folder));
+    QAction *cbAction = actionWithText(&win, QStringLiteral("Colour-Blind-Safe Palette"));
+    QVERIFY(cbAction && cbAction->isCheckable());
+    QVERIFY(!cbAction->isChecked());
+    const QColor standardLime = Theme::Lime();
+
+    cbAction->trigger();
+    QVERIFY(cbAction->isChecked());
+    QVERIFY(Theme::colourBlindSafe());
+    QVERIFY(Theme::Lime() != standardLime);
+    QVERIFY(loadAppSettings().colourBlindSafe);
+    QVERIFY(anyContains(logLines(&win), QStringLiteral("colour-blind-safe colours on")));
+
+    cbAction->trigger();
+    QVERIFY(!cbAction->isChecked());
+    QVERIFY(!Theme::colourBlindSafe());
+    QCOMPARE(Theme::Lime().name(), QStringLiteral("#b7f34c"));
+    QCOMPARE(loadAppSettings().colourBlindSafe, false);
+    QVERIFY(anyContains(logLines(&win), QStringLiteral("Palette: standard colours")));
+    Theme::setColourBlindSafe(false);
+    Theme::apply(*qApp);
+}
+
+void TestUi::newGameDialogCreatesTemplateProject() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    MainWindow win;
+    win.show();
+    QAction *newAction = actionWithShortcut(&win, QKeySequence::New);
+    QVERIFY(newAction && newAction->isEnabled());
+
+    QStringList templateIds;
+    QTimer timer;
+    QObject::connect(&timer, &QTimer::timeout, &win, [&]() {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog || dialog->objectName() != QLatin1String("newGameDialog")) return;
+        timer.stop();
+        auto *name = dialog->findChild<QLineEdit *>(QStringLiteral("newGameName"));
+        auto *folder = dialog->findChild<QLineEdit *>(QStringLiteral("newGameFolder"));
+        auto *list = dialog->findChild<QListWidget *>(QStringLiteral("newGameTemplateList"));
+        if (!name || !folder || !list) {
+            dialog->reject();
+            return;
+        }
+        for (int i = 0; i < list->count(); ++i) {
+            const QString id = list->item(i)->data(Qt::UserRole).toString();
+            templateIds << id;
+            if (id == QLatin1String("dodge")) list->setCurrentRow(i);
+        }
+        name->setText(QStringLiteral("Dodge Demo"));
+        folder->setText(dir.path());
+        dialog->accept();
+    });
+    timer.start(25);
+    newAction->trigger();
+    timer.stop();
+
+    QVERIFY2(templateIds.contains(QStringLiteral("starter")), qPrintable(templateIds.join(QStringLiteral(","))));
+    QVERIFY(templateIds.contains(QStringLiteral("dodge")));
+    QVERIFY(templateIds.contains(QStringLiteral("empty")));
+
+    const QString target = QDir(dir.path()).filePath(Project::slugify(QStringLiteral("Dodge Demo")));
+    QVERIFY2(QFileInfo::exists(target + QStringLiteral("/bravo.project.json")), qPrintable(target));
+    QCOMPARE(readAll(target + QStringLiteral("/src/main.es")),
+             TemplateWriter::scriptForTemplate(QStringLiteral("dodge")));
+    QVERIFY(win.windowTitle().contains(QStringLiteral("Dodge Demo")));
+    QVERIFY2(anyContains(logLines(&win), QStringLiteral("dodge template")),
+             qPrintable(logLines(&win).join(QStringLiteral(" | "))));
+
+    // Bad input is refused with a reason instead of creating a broken project.
+    QString error;
+    QVERIFY(!win.createProjectIn(dir.path(), QStringLiteral("Bad/Name"),
+                                 QStringLiteral("starter"), &error));
+    QVERIFY(!error.isEmpty());
+    error.clear();
+    QVERIFY(!win.createProjectIn(dir.path(), QStringLiteral("Template Trouble"),
+                                 QStringLiteral("nope"), &error));
+    QVERIFY2(error.contains(QStringLiteral("Unknown game template")), qPrintable(error));
+}
+
+void TestUi::saveLogWritesEveryLine() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString folder = dir.filePath(QStringLiteral("game"));
+    QVERIFY(!makeProject(folder, QStringLiteral("Log Test")).isEmpty());
+
+    MainWindow win;
+    win.show();
+    QVERIFY(win.openProjectAt(folder));
+    auto *workspace = win.findChild<Workspace *>();
+    QVERIFY(workspace);
+    workspace->logPanel()->addInfo(QStringLiteral("hello-log-marker"));
+
+    const QString text = workspace->logText();
+    QVERIFY(text.contains(QStringLiteral("hello-log-marker")));
+    QVERIFY(text.contains(QStringLiteral("Opened project")));
+
+    const QString out = dir.filePath(QStringLiteral("session.log"));
+    QString error;
+    QVERIFY2(workspace->saveLogToFile(out, &error), qPrintable(error));
+    QCOMPARE(readAll(out), text);
+    // A folder path cannot be written as a file and says why.
+    QVERIFY(!workspace->saveLogToFile(dir.path(), &error));
+    QVERIFY(!error.isEmpty());
+
+    auto *button = win.findChild<QPushButton *>(QStringLiteral("saveLogButton"));
+    QVERIFY(button);
+    QAction *action = actionWithText(&win, QStringLiteral("Save Log"));
+    QVERIFY(action && action->isEnabled());
+}
+
+void TestUi::externalChangesReloadOrWarn() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString folder = dir.filePath(QStringLiteral("game"));
+    QVERIFY(!makeProject(folder, QStringLiteral("External Test")).isEmpty());
+
+    MainWindow win;
+    win.show();
+    QVERIFY(win.openProjectAt(folder));
+    auto *workspace = win.findChild<Workspace *>();
+    auto *editor = win.findChild<QPlainTextEdit *>(QStringLiteral("codeEditor"));
+    QVERIFY(workspace && editor);
+    const QString scriptPath = folder + QStringLiteral("/src/main.es");
+
+    QCOMPARE(win.pollExternalFiles(), 0);
+
+    // Outside edit while the editor is clean: reload and log it.
+    QVERIFY(writeBytes(scriptPath, readBytes(scriptPath) + "\n# outside edit\n"));
+    QCOMPARE(win.pollExternalFiles(), 1);
+    QVERIFY2(anyContains(logLines(&win), QStringLiteral("Files changed on disk (changed: src/main.es) - reloaded")),
+             qPrintable(logLines(&win).join(QStringLiteral(" | "))));
+    QVERIFY(editor->toPlainText().contains(QStringLiteral("# outside edit")));
+    QVERIFY(!workspace->isDirty());
+
+    // Outside edit while the editor is dirty: warn once, keep the local text.
+    editor->setPlainText(editor->toPlainText() + QStringLiteral("# local unsaved\n"));
+    QVERIFY(workspace->isDirty());
+    QVERIFY(writeBytes(scriptPath, readBytes(scriptPath) + "\n# second outside edit\n"));
+    QCOMPARE(win.pollExternalFiles(), 1);
+    QVERIFY2(anyContains(logLines(&win), QStringLiteral("while you have unsaved work")),
+             qPrintable(logLines(&win).join(QStringLiteral(" | "))));
+    QVERIFY(editor->toPlainText().contains(QStringLiteral("# local unsaved")));
+    QVERIFY(!editor->toPlainText().contains(QStringLiteral("# second outside edit")));
+    QCOMPARE(win.pollExternalFiles(), 0);
+    int warnings = 0;
+    for (const QString &line : logLines(&win))
+        if (line.contains(QStringLiteral("while you have unsaved work"))) ++warnings;
+    QCOMPARE(warnings, 1);
+}
+
+void TestUi::pendingCrashReportDialog() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString previous = crashStateDir();
+    setCrashStateDir(dir.filePath(QStringLiteral("crash")));
+    QVERIFY(QDir().mkpath(crashStateDir()));
+    QVERIFY(writeBytes(crashMarkerPath(), "CRASH\nsignal=11\n"));
+
+    MainWindow win;
+    win.show();
+    QString title;
+    QString informative;
+    QStringList buttonTexts;
+    QTimer timer;
+    QObject::connect(&timer, &QTimer::timeout, &win, [&]() {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (!box) return;
+        timer.stop();
+        title = box->windowTitle();
+        informative = box->informativeText();
+        for (QAbstractButton *b : box->buttons()) {
+            QString t = b->text();
+            t.remove(QLatin1Char('&'));
+            buttonTexts << t;
+            if (t == QLatin1String("Copy Report")) b->click();
+            else if (t == QLatin1String("Close")) b->click();
+        }
+    });
+    timer.start(25);
+    win.showPendingCrashReport();
+    timer.stop();
+    QCOMPARE(title, QStringLiteral("BravoGE Closed Unexpectedly"));
+    QVERIFY2(informative.contains(QStringLiteral("signal=11")), qPrintable(informative));
+    QVERIFY(buttonTexts.contains(QStringLiteral("Save Report...")));
+    QVERIFY(buttonTexts.contains(QStringLiteral("Copy Report")));
+    QVERIFY(buttonTexts.contains(QStringLiteral("Close")));
+    QVERIFY2(QApplication::clipboard()->text().contains(QStringLiteral("signal=11")),
+             qPrintable(QApplication::clipboard()->text()));
+
+    // The report is shown once; with nothing pending the call returns at once.
+    win.showPendingCrashReport();
+    setCrashStateDir(previous);
+}
+
+void TestUi::problemsAndLogKeyboardCopy() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString folder = dir.filePath(QStringLiteral("game"));
+    QVERIFY(!makeProject(folder, QStringLiteral("Keys Test")).isEmpty());
+
+    MainWindow win;
+    win.show();
+    QVERIFY(win.openProjectAt(folder));
+    auto *workspace = win.findChild<Workspace *>();
+    auto *editor = win.findChild<QPlainTextEdit *>(QStringLiteral("codeEditor"));
+    auto *problems = win.findChild<QListWidget *>(QStringLiteral("problemList"));
+    auto *logList = win.findChild<QListWidget *>(QStringLiteral("logList"));
+    auto *tabs = win.findChild<QTabWidget *>(QStringLiteral("logTabs"));
+    QVERIFY(workspace && editor && problems && logList && tabs);
+
+    editor->setPlainText(QStringLiteral("let x = (\n"));
+    QTRY_VERIFY_WITH_TIMEOUT(anyContains(problemLines(&win), QStringLiteral("main.es:1")), 2000);
+    QVERIFY(problems->count() >= 1);
+
+    problems->setCurrentRow(0);
+    pressKey(problems, Qt::Key_C, QStringLiteral("\x03"), Qt::ControlModifier);
+    const QString copied = QApplication::clipboard()->text();
+    QVERIFY2(copied.contains(QStringLiteral("main.es:1")), qPrintable(copied));
+
+    // Enter jumps to the problem's line and brings the Code tool back.
+    workspace->selectTool(Workspace::Tool::Sprites);
+    pressKey(problems, Qt::Key_Return);
+    QCOMPARE(workspace->currentTool(), Workspace::Tool::Code);
+
+    // Log: Ctrl+A selects every row and Ctrl+C copies them.
+    tabs->setCurrentIndex(1);
+    pressKey(logList, Qt::Key_A, QStringLiteral("\x01"), Qt::ControlModifier);
+    QVERIFY(logList->count() > 0);
+    QCOMPARE(logList->selectedItems().size(), logList->count());
+    pressKey(logList, Qt::Key_C, QStringLiteral("\x03"), Qt::ControlModifier);
+    const QString logClip = QApplication::clipboard()->text();
+    QVERIFY2(logClip.contains(QStringLiteral("Opened project")), qPrintable(logClip));
+}
+
+void TestUi::roomsUiThreeDEditorsSaveAndGenerate() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString folder = dir.filePath(QStringLiteral("game"));
+    QVERIFY(!makeProject(folder, QStringLiteral("Extras UI Test")).isEmpty());
+    const Project project = ProjectStore::open(folder).project;
+    QVERIFY(project.isOpen());
+
+    MainWindow win;
+    win.show();
+    QVERIFY(win.openProjectAt(folder));
+    auto *workspace = win.findChild<Workspace *>();
+    QVERIFY(workspace);
+    auto *rooms = workspace->roomsEditor();
+    auto *ui = workspace->uiEditor();
+    auto *threeD = workspace->threeDEditor();
+    QVERIFY(rooms && ui && threeD);
+    QVERIFY(!workspace->isDirty());
+
+    // Rooms: adding a room marks the project dirty and regenerates the script.
+    QVERIFY(rooms->addRoom(QStringLiteral("Hall")));
+    QVERIFY(workspace->isDirty());
+    QVERIFY(rooms->addRoom(QStringLiteral("Garden")));
+    QCOMPARE(workspace->extras().rooms.rooms.size(), 2);
+    QVERIFY(workspace->scriptText().contains(QStringLiteral("let room_current = 0")));
+    QVERIFY(workspace->scriptText().contains(QStringLiteral("room_bgs")));
+
+    // UI: add a label, type its text, then add a bar driven by "score".
+    QVERIFY(ui->addElement(QStringLiteral("label")));
+    auto *uiText = win.findChild<QLineEdit *>(QStringLiteral("uiTextEdit"));
+    auto *uiVar = win.findChild<QLineEdit *>(QStringLiteral("uiVarEdit"));
+    auto *typeCombo = win.findChild<QComboBox *>(QStringLiteral("uiTypeCombo"));
+    QVERIFY(uiText && uiVar && typeCombo);
+    uiText->setText(QStringLiteral("SCORE"));
+    QVERIFY(QMetaObject::invokeMethod(uiText, "textEdited", Q_ARG(QString, QStringLiteral("SCORE"))));
+    QCOMPARE(workspace->extras().ui.elements.first().text, QStringLiteral("SCORE"));
+    typeCombo->setCurrentIndex(typeCombo->findText(QStringLiteral("bar")));
+    QVERIFY(ui->addElement(typeCombo->currentText()));
+    uiVar->setText(QStringLiteral("score"));
+    QVERIFY(QMetaObject::invokeMethod(uiVar, "textEdited", Q_ARG(QString, QStringLiteral("score"))));
+    QCOMPARE(workspace->extras().ui.elements.last().variable, QStringLiteral("score"));
+
+    // 3D: one cube mesh.
+    QVERIFY(threeD->addMesh(QStringLiteral("cube")));
+    QCOMPARE(workspace->extras().world3d.meshes.size(), 1);
+
+    const QString script = workspace->scriptText();
+    QVERIFY(script.contains(QStringLiteral("text(")));
+    QVERIFY(script.contains(QStringLiteral("SCORE")));
+    QVERIFY(script.contains(QStringLiteral("outline(")));
+    QVERIFY(script.contains(QStringLiteral("let score = 0")));
+    QVERIFY(script.contains(QStringLiteral("w3d_1_p0x")));
+
+    // The autosave copy carries the rooms/UI/3D documents too.
+    QVERIFY(workspace->autosaveNow());
+    RecoveryState st;
+    QString rerr;
+    QVERIFY2(readRecovery(project, &st, &rerr), qPrintable(rerr));
+    QVERIFY(st.hasExtras);
+    QVERIFY(!st.roomsJson.isEmpty());
+    QVERIFY(!st.uiJson.isEmpty());
+    QVERIFY(!st.world3dJson.isEmpty());
+
+    // Save writes rooms.json, ui.json, world3d.json and the generated script.
+    QAction *save = actionWithShortcut(&win, QKeySequence::Save);
+    QVERIFY(save && save->isEnabled());
+    save->trigger();
+    QVERIFY(!workspace->isDirty());
+    QVERIFY(QFileInfo::exists(folder + QStringLiteral("/rooms.json")));
+    QVERIFY(QFileInfo::exists(folder + QStringLiteral("/ui.json")));
+    QVERIFY(QFileInfo::exists(folder + QStringLiteral("/world3d.json")));
+    QVERIFY(QFileInfo::exists(folder + QStringLiteral("/objects.json")));
+    Extras loaded;
+    QString error;
+    QVERIFY2(loadExtras(project, &loaded, &error), qPrintable(error));
+    QCOMPARE(loaded.rooms.rooms.size(), 2);
+    QCOMPARE(loaded.ui.elements.size(), 2);
+    QCOMPARE(loaded.world3d.meshes.size(), 1);
+    const QString savedScript = readAll(folder + QStringLiteral("/src/main.es"));
+    QVERIFY(savedScript.contains(QStringLiteral("room_current")));
+    QVERIFY(savedScript.contains(QStringLiteral("SCORE")));
+    QVERIFY(savedScript.contains(QStringLiteral("w3d_1_p0x")));
+}
+
+void TestUi::largeScriptPausesLiveCheck() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString folder = dir.filePath(QStringLiteral("game"));
+    QVERIFY(!makeProject(folder, QStringLiteral("Large Test")).isEmpty());
+
+    MainWindow win;
+    win.show();
+    QVERIFY(win.openProjectAt(folder));
+    auto *editor = win.findChild<QPlainTextEdit *>(QStringLiteral("codeEditor"));
+    auto *summary = win.findChild<QLabel *>(QStringLiteral("lintSummary"));
+    QVERIFY(editor && summary);
+
+    const QString big = QStringLiteral("let a = 1\n").repeated(22000); // 220 kB
+    QVERIFY(big.size() > 200000);
+    editor->setPlainText(big);
+    QTRY_VERIFY_WITH_TIMEOUT(summary->text().contains(QStringLiteral("large file")), 3000);
+    QVERIFY2(summary->text().contains(QStringLiteral("live check paused")), qPrintable(summary->text()));
+    // The Problems list says the check did not run instead of claiming "no issues".
+    QTRY_VERIFY_WITH_TIMEOUT(anyContains(problemLines(&win), QStringLiteral("live check paused")), 3000);
+    QVERIFY(!anyContains(problemLines(&win), QStringLiteral("No problems")));
+
+    // Back to a normal script: live checks run again.
+    editor->setPlainText(QStringLiteral("let a = 1\n"));
+    QTRY_VERIFY_WITH_TIMEOUT(summary->text().contains(QStringLiteral("no issues")), 3000);
+    QVERIFY(!summary->text().contains(QStringLiteral("large file")));
+    QTRY_VERIFY_WITH_TIMEOUT(anyContains(problemLines(&win), QStringLiteral("No problems")), 3000);
+}
+
+void TestUi::keyboardFocusableTools() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString folder = dir.filePath(QStringLiteral("game"));
+    QVERIFY(!makeProject(folder, QStringLiteral("Focus Test")).isEmpty());
+
+    MainWindow win;
+    win.show();
+    QVERIFY(win.openProjectAt(folder));
+    const QStringList names = {QStringLiteral("sceneTool"), QStringLiteral("codeTool"),
+                               QStringLiteral("spriteTool"), QStringLiteral("mapTool"),
+                               QStringLiteral("audioTool"), QStringLiteral("roomsTool"),
+                               QStringLiteral("uiTool"), QStringLiteral("threeDTool")};
+    for (const QString &name : names) {
+        auto *tool = win.findChild<QToolButton *>(name);
+        QVERIFY2(tool, qPrintable(name));
+        QVERIFY2(tool->focusPolicy() != Qt::NoFocus, qPrintable(name));
+        QVERIFY2(tool->isEnabled(), qPrintable(name));
+        QVERIFY2(!tool->toolTip().contains(QStringLiteral("Planned")), qPrintable(name));
+        QVERIFY2(!tool->accessibleName().isEmpty(), qPrintable(name));
+    }
+    // Every dialog and tool is reachable from the keyboard: F1 lists the keys.
+    QAction *f1 = actionWithShortcut(&win, QKeySequence(Qt::Key_F1));
+    QVERIFY(f1 && f1->isEnabled());
 }
 
 void TestUi::realRuntimeAcceptsUiEditedExport() {

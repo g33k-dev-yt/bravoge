@@ -6,12 +6,12 @@ rem
 rem Needs: MSVC (vcvars64.bat), CMake, Ninja, Qt 6 (QT_DIR) and Python 3 (for
 rem the zip step). NSIS at "%ProgramFiles(x86)%\NSIS\makensis.exe" is optional.
 rem Run from the folder that contains the Source folder, or pass the output
-rem version as the first argument (default: 0.2.1).
+rem version as the first argument (default: 0.3.0).
 setlocal
 
 set "ROOT=%~dp0.."
 set "TAG=%~1"
-if not defined TAG set "TAG=0.2.1"
+if not defined TAG set "TAG=0.3.0"
 
 set "VCVARS="
 for %%V in ("C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"

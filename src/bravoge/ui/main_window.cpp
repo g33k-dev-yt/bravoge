@@ -2,6 +2,8 @@
 
 #include "bravoge/project/assets.h"
 #include "bravoge/project/package.h"
+#include "bravoge/project/crash_log.h"
+#include "bravoge/project/template_writer.h"
 #include "bravoge/project/recovery.h"
 #include "bravoge/ui/theme.h"
 #include "ui/about_dialog.h"
@@ -11,7 +13,17 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QCheckBox>
+#include <QClipboard>
 #include <QCloseEvent>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QPlainTextEdit>
+#include <QSettings>
+#include <QSignalBlocker>
+#include <QTimer>
 #include <QDateTime>
 #include <QDir>
 #include <QFileDialog>
@@ -22,7 +34,10 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QListWidget>
 #include <QPushButton>
+#include <QSaveFile>
+#include <QScrollBar>
 #include <QStackedWidget>
 #include <QStatusBar>
 
@@ -34,7 +49,8 @@ namespace {
 // Exact product line required by the brief; \u2014 is the em dash.
 const char *kBaseTitle = "BravoGE \u2014 A Moron Bytes Game Studio Product";
 const char *kVersionNote =
-    "Version %1 beta - Scene view, scripts, preview, sprites, maps, audio and .brv export.";
+    "Version %1 beta - Scene, scripts, Rooms, UI, 3D, preview, sprites, maps, audio and .brv "
+    "export.";
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
@@ -43,6 +59,20 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
 
     buildActions();
     buildLayout();
+    loadWindowState();
+
+    // Settings saved from the last run: runtime path and colour-blind palette.
+    // (The UI scale is applied in main() before Qt starts, see scaleFactorEnvironment.)
+    const AppSettings settings = loadAppSettings();
+    m_colourBlindAction->setChecked(settings.colourBlindSafe);
+    Theme::setColourBlindSafe(settings.colourBlindSafe);
+    applyRuntimeOverride();
+
+    // G8: watch the project folder for changes made in another program.
+    m_externalTimer = new QTimer(this);
+    m_externalTimer->setInterval(2000);
+    connect(m_externalTimer, &QTimer::timeout, this, [this] { pollExternalFiles(); });
+    m_externalTimer->start();
 
     m_statusLabel = new QLabel(this);
     m_statusLabel->setProperty("muted", true);
@@ -98,6 +128,39 @@ void MainWindow::buildActions() {
         QStringLiteral("Check the project and build the .brv game package (Ctrl+E)"));
     connect(m_exportAction, &QAction::triggered, this, &MainWindow::exportProject);
 
+    m_findAction = new QAction(QStringLiteral("&Find..."), this);
+    m_findAction->setShortcut(QKeySequence::Find);
+    m_findAction->setStatusTip(QStringLiteral("Find text in the script (Ctrl+F)"));
+    connect(m_findAction, &QAction::triggered, this, &MainWindow::showFind);
+
+    m_replaceAction = new QAction(QStringLiteral("&Replace..."), this);
+    m_replaceAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+H")));
+    m_replaceAction->setStatusTip(QStringLiteral("Find and replace in the script (Ctrl+H)"));
+    connect(m_replaceAction, &QAction::triggered, this, &MainWindow::showReplace);
+
+    m_saveLogAction = new QAction(QStringLiteral("Save &Log..."), this);
+    m_saveLogAction->setStatusTip(QStringLiteral("Write the whole Log panel to a text file"));
+    connect(m_saveLogAction, &QAction::triggered, this, &MainWindow::saveLogToFile);
+
+    m_settingsAction = new QAction(QStringLiteral("&Settings..."), this);
+    m_settingsAction->setStatusTip(QStringLiteral(
+        "Bravo runtime path, interface scale, colour-blind-safe palette and contrast report"));
+    connect(m_settingsAction, &QAction::triggered, this, &MainWindow::showSettings);
+
+    m_shortcutsAction = new QAction(QStringLiteral("&Keyboard Shortcuts"), this);
+    m_shortcutsAction->setShortcut(QKeySequence(Qt::Key_F1));
+    connect(m_shortcutsAction, &QAction::triggered, this, &MainWindow::showShortcuts);
+
+    m_colourBlindAction = new QAction(QStringLiteral("&Colour-Blind-Safe Palette"), this);
+    m_colourBlindAction->setCheckable(true);
+    connect(m_colourBlindAction, &QAction::toggled, this, [this](bool on) {
+        if (on == Theme::colourBlindSafe()) return;
+        setColourBlindSafe(on);
+    });
+
+    m_contrastAction = new QAction(QStringLiteral("Contrast &Report..."), this);
+    connect(m_contrastAction, &QAction::triggered, this, &MainWindow::showContrastReport);
+
     auto *quitAction = new QAction(QStringLiteral("E&xit"), this);
     quitAction->setShortcut(QKeySequence::Quit);
     connect(quitAction, &QAction::triggered, this, &QWidget::close);
@@ -112,7 +175,18 @@ void MainWindow::buildActions() {
     projectMenu->addAction(m_saveAction);
     projectMenu->addAction(m_closeAction);
     projectMenu->addSeparator();
+    projectMenu->addAction(m_saveLogAction);
+    projectMenu->addAction(m_settingsAction);
+    projectMenu->addSeparator();
     projectMenu->addAction(quitAction);
+
+    auto *editMenu = menuBar()->addMenu(QStringLiteral("&Edit"));
+    editMenu->addAction(m_findAction);
+    editMenu->addAction(m_replaceAction);
+
+    auto *viewMenu = menuBar()->addMenu(QStringLiteral("&View"));
+    viewMenu->addAction(m_colourBlindAction);
+    viewMenu->addAction(m_contrastAction);
 
     auto *runMenu = menuBar()->addMenu(QStringLiteral("&Run"));
     runMenu->addAction(m_runAction);
@@ -121,6 +195,7 @@ void MainWindow::buildActions() {
     runMenu->addAction(m_exportAction);
 
     auto *helpMenu = menuBar()->addMenu(QStringLiteral("&Help"));
+    helpMenu->addAction(m_shortcutsAction);
     helpMenu->addAction(aboutAction);
 }
 
@@ -171,6 +246,9 @@ void MainWindow::updateProjectState() {
     m_runAction->setEnabled(open && !previewing);
     m_stopAction->setEnabled(open && previewing);
     m_exportAction->setEnabled(open);
+    if (m_findAction) m_findAction->setEnabled(open);
+    if (m_replaceAction) m_replaceAction->setEnabled(open);
+    if (m_saveLogAction) m_saveLogAction->setEnabled(open);
     if (open) {
         m_statusLabel->setText(QStringLiteral("%1  |  %2")
                                    .arg(m_project.rootPath,
@@ -191,6 +269,9 @@ void MainWindow::setProject(const Project &project) {
     m_project = project;
     m_stack->setCurrentWidget(m_workspace);
     m_workspace->setProject(project);
+    applyRuntimeOverride();
+    m_workspace->rememberFingerprint();
+    m_externalWarningShown = false;
     m_dirty = false;
     m_recent.add(project.rootPath);
     m_start->setRecentProjects(m_recent.list());
@@ -254,6 +335,7 @@ void MainWindow::setProject(const Project &project) {
 void MainWindow::clearProject() {
     m_project = Project();
     m_dirty = false;
+    m_externalWarningShown = false;
     if (m_workspace) m_workspace->clearProject();
     m_stack->setCurrentWidget(m_start);
     m_start->setRecentProjects(m_recent.list());
@@ -293,45 +375,113 @@ bool MainWindow::maybeSaveChanges() {
 
 // ------------------------------------------------------------------- commands
 
+bool MainWindow::createProjectIn(const QString &folder, const QString &name,
+                                 const QString &templateId, QString *error) {
+    QString reason;
+    if (!Project::validateName(name, &reason)) {
+        if (error) *error = reason;
+        return false;
+    }
+    if (folder.trimmed().isEmpty()) {
+        if (error) *error = QStringLiteral("Choose the folder that will hold the new game folder.");
+        return false;
+    }
+    const QString slug = Project::slugify(name);
+    const QString target = QDir(folder).filePath(slug);
+    const ProjectStore::Result result = ProjectStore::create(target, name, templateId);
+    if (!result.ok) {
+        if (error) {
+            *error = result.error;
+            if (!result.details.isEmpty())
+                *error += QStringLiteral("\n") + result.details.join(QLatin1Char('\n'));
+        }
+        return false;
+    }
+    setProject(result.project);
+    log(QStringLiteral("Created project in %1 (%2 template)")
+            .arg(QDir::toNativeSeparators(target), templateId.isEmpty() ? QStringLiteral("starter")
+                                                                        : templateId));
+    return true;
+}
+
 void MainWindow::newProject() {
     if (!maybeSaveChanges()) return;
 
-    bool ok = false;
-    const QString name = QInputDialog::getText(
-        this, QStringLiteral("New Game"), QStringLiteral("Game name:"),
-        QLineEdit::Normal, QStringLiteral("My Game"), &ok);
-    if (!ok) return;
-
-    QString reason;
-    if (!Project::validateName(name, &reason)) {
-        QMessageBox::warning(this, QStringLiteral("Invalid Name"), reason);
-        return;
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("New Game"));
+    dialog.setObjectName(QStringLiteral("newGameDialog"));
+    dialog.setMinimumWidth(520);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *form = new QFormLayout;
+    auto *nameEdit = new QLineEdit(QStringLiteral("My Game"), &dialog);
+    nameEdit->setObjectName(QStringLiteral("newGameName"));
+    nameEdit->setAccessibleName(QStringLiteral("Game name"));
+    nameEdit->selectAll();
+    form->addRow(QStringLiteral("Game name:"), nameEdit);
+    auto *templateList = new QListWidget(&dialog);
+    templateList->setObjectName(QStringLiteral("newGameTemplateList"));
+    templateList->setAccessibleName(QStringLiteral("Game template"));
+    for (const TemplateWriter::TemplateInfo &info : TemplateWriter::templates()) {
+        auto *item = new QListWidgetItem(
+            QStringLiteral("%1\n%2").arg(info.title, info.summary), templateList);
+        item->setData(Qt::UserRole, info.id);
+        item->setToolTip(info.summary);
     }
+    templateList->setCurrentRow(0);
+    templateList->setMinimumHeight(140);
+    form->addRow(QStringLiteral("Template:"), templateList);
+    auto *folderRow = new QWidget(&dialog);
+    auto *folderLayout = new QHBoxLayout(folderRow);
+    folderLayout->setContentsMargins(0, 0, 0, 0);
+    auto *folderEdit = new QLineEdit(QDir::homePath(), folderRow);
+    folderEdit->setObjectName(QStringLiteral("newGameFolder"));
+    folderEdit->setAccessibleName(QStringLiteral("Parent folder"));
+    auto *browse = new QPushButton(QStringLiteral("Browse..."), folderRow);
+    browse->setObjectName(QStringLiteral("newGameBrowse"));
+    folderLayout->addWidget(folderEdit, 1);
+    folderLayout->addWidget(browse);
+    form->addRow(QStringLiteral("Create in:"), folderRow);
+    layout->addLayout(form);
+    auto *buttons = new QDialogButtonBox(
+        QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("Create Game"));
+    layout->addWidget(buttons);
+    connect(browse, &QPushButton::clicked, &dialog, [&dialog, folderEdit] {
+        const QString dir = QFileDialog::getExistingDirectory(
+            &dialog, QStringLiteral("Choose the folder that will hold the new game folder"),
+            folderEdit->text().isEmpty() ? QDir::homePath() : folderEdit->text());
+        if (!dir.isEmpty()) folderEdit->setText(dir);
+    });
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&dialog, &nameEdit, &folderEdit, &templateList] {
+        QString reason;
+        if (!Project::validateName(nameEdit->text(), &reason)) {
+            QMessageBox::warning(&dialog, QStringLiteral("Invalid Name"), reason);
+            return;
+        }
+        if (folderEdit->text().trimmed().isEmpty()) {
+            QMessageBox::warning(&dialog, QStringLiteral("Choose a Folder"),
+                                 QStringLiteral("Pick the folder that will hold the new game folder."));
+            return;
+        }
+        Q_UNUSED(templateList);
+        dialog.accept();
+    });
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted) return;
 
-    const QString parent = QFileDialog::getExistingDirectory(
-        this, QStringLiteral("Choose the folder that will hold the new game folder"),
-        QDir::homePath());
-    if (parent.isEmpty()) return;
-
-    const QString slug = Project::slugify(name);
-    const QString folder = QDir(parent).filePath(slug);
-
-    const ProjectStore::Result result = ProjectStore::create(folder, name);
-    if (!result.ok) {
+    const QListWidgetItem *chosen = templateList->currentItem();
+    const QString templateId = chosen ? chosen->data(Qt::UserRole).toString()
+                                      : QStringLiteral("starter");
+    QString error;
+    if (!createProjectIn(folderEdit->text(), nameEdit->text().trimmed(), templateId, &error)) {
         QMessageBox box(this);
         box.setIcon(QMessageBox::Warning);
         box.setWindowTitle(QStringLiteral("Could Not Create the Project"));
-        box.setText(result.error);
-        if (!result.details.isEmpty())
-            box.setInformativeText(
-                QStringLiteral("These files already exist in %1:\n%2\n\nNothing was overwritten.")
-                    .arg(folder, result.details.join(QLatin1Char('\n'))));
+        box.setText(error.section(QLatin1Char('\n'), 0, 0));
+        const QString rest = error.section(QLatin1Char('\n'), 1);
+        if (!rest.isEmpty()) box.setInformativeText(rest);
         box.exec();
-        return;
     }
-
-    setProject(result.project);
-    log(QStringLiteral("Created project in %1").arg(folder));
 }
 
 void MainWindow::openProject() {
@@ -541,7 +691,307 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     }
     // Closing the editor must not leave the Bravo runtime window behind.
     if (m_workspace) m_workspace->shutdownPreview();
+    saveWindowState();
     event->accept();
+}
+
+void MainWindow::loadWindowState() {
+    QSettings s;
+    const QByteArray geometry = s.value(QStringLiteral("window/geometry")).toByteArray();
+    if (!geometry.isEmpty() && restoreGeometry(geometry)) {
+        const QByteArray state = s.value(QStringLiteral("window/state")).toByteArray();
+        if (!state.isEmpty()) restoreState(state);
+        return;
+    }
+    resize(1360, 830);
+}
+
+void MainWindow::saveWindowState() {
+    QSettings s;
+    s.setValue(QStringLiteral("window/geometry"), saveGeometry());
+    s.setValue(QStringLiteral("window/state"), saveState());
+    s.sync();
+}
+
+void MainWindow::applyRuntimeOverride() {
+    if (!m_workspace) return;
+    const AppSettings settings = loadAppSettings();
+    m_workspace->setRuntimeOverride(settings.runtimePath);
+}
+
+void MainWindow::setColourBlindSafe(bool enabled, bool announce) {
+    Theme::setColourBlindSafe(enabled);
+    if (m_colourBlindAction) {
+        QSignalBlocker block(m_colourBlindAction);
+        m_colourBlindAction->setChecked(enabled);
+    }
+    if (auto *app = qobject_cast<QApplication *>(QCoreApplication::instance())) Theme::apply(*app);
+    if (m_workspace) m_workspace->update();
+    AppSettings settings = loadAppSettings();
+    settings.colourBlindSafe = enabled;
+    saveAppSettings(settings);
+    if (announce && m_project.isOpen() && m_workspace)
+        m_workspace->logPanel()->addInfo(enabled
+                                             ? QStringLiteral("Palette: colour-blind-safe colours on")
+                                             : QStringLiteral("Palette: standard colours"));
+}
+
+void MainWindow::showFind() {
+    if (m_project.isOpen() && m_workspace) m_workspace->showFindReplace(false);
+}
+
+void MainWindow::showReplace() {
+    if (m_project.isOpen() && m_workspace) m_workspace->showFindReplace(true);
+}
+
+void MainWindow::saveLogToFile() {
+    if (!m_project.isOpen() || !m_workspace) return;
+    const QString suggested = QDir(m_project.rootPath).filePath(QStringLiteral("bravoge.log"));
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("Save Log"), suggested,
+        QStringLiteral("Log files (*.log *.txt);;All files (*)"));
+    if (path.isEmpty()) return;
+    QString error;
+    if (m_workspace->saveLogToFile(path, &error)) {
+        m_workspace->logPanel()->addInfo(
+            QStringLiteral("Log saved to %1").arg(QDir::toNativeSeparators(path)));
+        statusBar()->showMessage(QStringLiteral("Log saved"), 4000);
+    } else {
+        QMessageBox::warning(this, QStringLiteral("Could Not Save the Log"), error);
+    }
+}
+
+void MainWindow::showShortcuts() {
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("Keyboard Shortcuts"));
+    dialog.setObjectName(QStringLiteral("shortcutsDialog"));
+    dialog.setMinimumSize(520, 480);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *heading = new QLabel(QStringLiteral("Everything works from the keyboard."), &dialog);
+    heading->setProperty("role", "h2");
+    layout->addWidget(heading);
+    auto *list = new QPlainTextEdit(&dialog);
+    list->setObjectName(QStringLiteral("shortcutsList"));
+    list->setReadOnly(true);
+    list->setFont(Theme::monoFont());
+    list->setAccessibleName(QStringLiteral("Keyboard shortcuts"));
+    const struct {
+        const char *keys;
+        const char *what;
+    } rows[] = {
+        {"Ctrl+N", "New Game"},
+        {"Ctrl+O", "Open Project"},
+        {"Ctrl+S", "Save"},
+        {"Ctrl+E", "Export .brv"},
+        {"F5", "Run Preview (save, then start Bravo)"},
+        {"Shift+F5", "Stop Preview"},
+        {"Ctrl+F", "Find in the script"},
+        {"Ctrl+H", "Replace in the script"},
+        {"Ctrl+Z / Ctrl+Y", "Undo / Redo in the script"},
+        {"Ctrl+/", "Comment or uncomment the current lines"},
+        {"Tab / Shift+Tab", "Indent / outdent selection in the script"},
+        {"Enter", "New line with indentation; expands { }"},
+        {"F1", "This keyboard shortcut list"},
+        {"Left / Right / Up / Down", "Move between tool rail buttons, fields, lists and tree items"},
+        {"Space / Enter", "Activate the focused button, tool, list row or problem"},
+        {"Tab", "Move focus to the next control"},
+        {"Alt+letter", "Open a menu or pick a menu item by its underlined letter"},
+        {"Ctrl+C in Problems", "Copy the selected problem"},
+        {"Ctrl+A / Ctrl+C in Log", "Select and copy log lines"},
+        {"Ctrl+Q / Alt+F4", "Exit (asks to save unsaved work)"},
+        {"Ctrl+= / Ctrl+-", "Zoom the Code editor text"},
+    };
+    QString text;
+    for (const auto &r : rows)
+        text += QString::fromLatin1(r.keys).leftJustified(26) + QString::fromLatin1(r.what) + QLatin1Char('\n');
+    list->setPlainText(text);
+    layout->addWidget(list, 1);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    layout->addWidget(buttons);
+    dialog.exec();
+}
+
+void MainWindow::showSettings() {
+    AppSettings settings = loadAppSettings();
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("BravoGE Settings"));
+    dialog.setObjectName(QStringLiteral("settingsDialog"));
+    dialog.setMinimumWidth(560);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *form = new QFormLayout;
+    auto *runtimeRow = new QWidget(&dialog);
+    auto *runtimeLayout = new QHBoxLayout(runtimeRow);
+    runtimeLayout->setContentsMargins(0, 0, 0, 0);
+    auto *runtimeEdit = new QLineEdit(settings.runtimePath, runtimeRow);
+    runtimeEdit->setObjectName(QStringLiteral("settingsRuntimePath"));
+    runtimeEdit->setPlaceholderText(QStringLiteral("Automatic search (BRAVO_RUNTIME, next to BravoGE, %ProgramFiles%/Bravo, PATH)"));
+    runtimeEdit->setAccessibleName(QStringLiteral("Bravo runtime path"));
+    auto *runtimeBrowse = new QPushButton(QStringLiteral("Browse..."), runtimeRow);
+    runtimeBrowse->setObjectName(QStringLiteral("settingsRuntimeBrowse"));
+    runtimeLayout->addWidget(runtimeEdit, 1);
+    runtimeLayout->addWidget(runtimeBrowse);
+    form->addRow(QStringLiteral("Bravo runtime (bravo.exe):"), runtimeRow);
+    auto *scaleCombo = new QComboBox(&dialog);
+    scaleCombo->setObjectName(QStringLiteral("settingsScale"));
+    scaleCombo->addItem(QStringLiteral("100%"), 100);
+    scaleCombo->addItem(QStringLiteral("125%"), 125);
+    scaleCombo->addItem(QStringLiteral("150%"), 150);
+    const int scaleIndex = scaleCombo->findData(settings.uiScalePercent);
+    scaleCombo->setCurrentIndex(scaleIndex >= 0 ? scaleIndex : 0);
+    form->addRow(QStringLiteral("Interface scale:"), scaleCombo);
+    auto *cbBox = new QCheckBox(QStringLiteral("Colour-blind-safe palette (blue / yellow / orange)"), &dialog);
+    cbBox->setObjectName(QStringLiteral("settingsColourBlind"));
+    cbBox->setChecked(settings.colourBlindSafe);
+    form->addRow(QString(), cbBox);
+    auto *scaleNote = new QLabel(QStringLiteral(
+        "The interface scale takes effect the next time BravoGE starts."), &dialog);
+    scaleNote->setProperty("muted", true);
+    form->addRow(QString(), scaleNote);
+    layout->addLayout(form);
+    auto *reportButton = new QPushButton(QStringLiteral("Show Contrast Report..."), &dialog);
+    reportButton->setObjectName(QStringLiteral("settingsContrastReport"));
+    layout->addWidget(reportButton, 0, Qt::AlignLeft);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    layout->addWidget(buttons);
+    connect(runtimeBrowse, &QPushButton::clicked, &dialog, [&dialog, runtimeEdit] {
+        const QString path = QFileDialog::getOpenFileName(
+            &dialog, QStringLiteral("Choose bravo.exe"), runtimeEdit->text(),
+            QStringLiteral("Bravo runtime (bravo.exe bravo);;Executables (*.exe);;All files (*)"));
+        if (!path.isEmpty()) runtimeEdit->setText(QDir::toNativeSeparators(path));
+    });
+    connect(reportButton, &QPushButton::clicked, &dialog, [this, cbBox, &dialog] {
+        const bool previous = Theme::colourBlindSafe();
+        Theme::setColourBlindSafe(cbBox->isChecked());
+        QString report = contrastReport(cbBox->isChecked());
+        Theme::setColourBlindSafe(previous);
+        QDialog reportDialog(&dialog);
+        reportDialog.setWindowTitle(QStringLiteral("Contrast Report"));
+        reportDialog.setObjectName(QStringLiteral("contrastDialog"));
+        auto *rl = new QVBoxLayout(&reportDialog);
+        auto *view = new QPlainTextEdit(&reportDialog);
+        view->setObjectName(QStringLiteral("contrastReportText"));
+        view->setReadOnly(true);
+        view->setFont(Theme::monoFont());
+        view->setPlainText(report);
+        rl->addWidget(view);
+        auto *bb = new QDialogButtonBox(QDialogButtonBox::Close, &reportDialog);
+        connect(bb, &QDialogButtonBox::rejected, &reportDialog, &QDialog::reject);
+        rl->addWidget(bb);
+        reportDialog.exec();
+    });
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&dialog, &scaleCombo, &runtimeEdit, &cbBox] {
+        Q_UNUSED(scaleCombo);
+        Q_UNUSED(runtimeEdit);
+        Q_UNUSED(cbBox);
+        dialog.accept();
+    });
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted) return;
+
+    const AppSettings before = loadAppSettings();
+    AppSettings updated;
+    updated.runtimePath = runtimeEdit->text().trimmed();
+    updated.uiScalePercent = scaleCombo->currentData().toInt();
+    updated.colourBlindSafe = cbBox->isChecked();
+    saveAppSettings(updated);
+    applyRuntimeOverride();
+    if (updated.colourBlindSafe != before.colourBlindSafe)
+        setColourBlindSafe(updated.colourBlindSafe);
+    if (updated.uiScalePercent != before.uiScalePercent) {
+        QMessageBox::information(
+            this, QStringLiteral("Interface Scale"),
+            QStringLiteral("The %1% interface scale is saved. Restart BravoGE to use it.")
+                .arg(updated.uiScalePercent));
+    }
+    if (m_project.isOpen() && m_workspace)
+        m_workspace->logPanel()->addInfo(
+            QStringLiteral("Settings saved (runtime: %1, scale: %2%, colour-blind-safe: %3)")
+                .arg(updated.runtimePath.isEmpty() ? QStringLiteral("automatic") : updated.runtimePath)
+                .arg(updated.uiScalePercent)
+                .arg(updated.colourBlindSafe ? QStringLiteral("on") : QStringLiteral("off")));
+}
+
+void MainWindow::showContrastReport() {
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("Contrast Report"));
+    dialog.setObjectName(QStringLiteral("contrastDialog"));
+    dialog.setMinimumSize(560, 300);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *view = new QPlainTextEdit(&dialog);
+    view->setObjectName(QStringLiteral("contrastReportText"));
+    view->setReadOnly(true);
+    view->setFont(Theme::monoFont());
+    view->setPlainText(contrastReport(Theme::colourBlindSafe()));
+    layout->addWidget(view, 1);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    dialog.exec();
+}
+
+int MainWindow::pollExternalFiles() {
+    if (!m_project.isOpen() || !m_workspace) return 0;
+    const QStringList diff = m_workspace->checkExternalChanges();
+    if (diff.isEmpty()) return 0;
+    const QString summary = diff.join(QStringLiteral(", "));
+    if (!m_dirty) {
+        const ProjectStore::Result reloaded = ProjectStore::open(m_project.rootPath);
+        if (reloaded.ok) {
+            const QString note = QStringLiteral("Files changed on disk (%1) - reloaded").arg(summary);
+            setProject(reloaded.project);
+            if (m_workspace) m_workspace->logPanel()->addInfo(note);
+            statusBar()->showMessage(note, 4000);
+            return diff.size();
+        }
+        m_workspace->logPanel()->addError(
+            QStringLiteral("Files changed on disk (%1), but the project no longer opens: %2")
+                .arg(summary, reloaded.error));
+        return diff.size();
+    }
+    if (!m_externalWarningShown) {
+        m_externalWarningShown = true;
+        const QString note = QStringLiteral(
+            "Files changed on disk (%1) while you have unsaved work. Saving will overwrite them; "
+            "close the project to reload from disk.").arg(summary);
+        m_workspace->logPanel()->addInfo(note);
+        statusBar()->showMessage(QStringLiteral("Files changed on disk - save to overwrite or reopen"), 6000);
+    }
+    return diff.size();
+}
+
+void MainWindow::showPendingCrashReport() {
+    QString report;
+    if (!takePendingCrash(&report)) return;
+    QMessageBox box(this);
+    box.setIcon(QMessageBox::Warning);
+    box.setWindowTitle(QStringLiteral("BravoGE Closed Unexpectedly"));
+    box.setText(QStringLiteral("The previous BravoGE session ended unexpectedly."));
+    box.setInformativeText(QStringLiteral("A short crash report is shown below. Nothing was sent anywhere: save or copy it "
+        "if you want to report the problem.\n\n") + report.left(1500));
+    box.setDetailedText(report);
+    auto *save = box.addButton(QStringLiteral("Save Report..."), QMessageBox::ActionRole);
+    auto *copy = box.addButton(QStringLiteral("Copy Report"), QMessageBox::ActionRole);
+    box.addButton(QMessageBox::Close);
+    box.exec();
+    if (box.clickedButton() == save) {
+        const QString path = QFileDialog::getSaveFileName(
+            this, QStringLiteral("Save Crash Report"),
+            QDir(QDir::homePath()).filePath(QStringLiteral("bravoge-crash-report.txt")),
+            QStringLiteral("Text files (*.txt);;All files (*)"));
+        if (!path.isEmpty()) {
+            QSaveFile f(path);
+            if (f.open(QIODevice::WriteOnly)) {
+                f.write(report.toUtf8());
+                if (!f.commit())
+                    QMessageBox::warning(this, QStringLiteral("Could Not Save the Report"),
+                                         QStringLiteral("Cannot write %1.").arg(path));
+            }
+        }
+    } else if (box.clickedButton() == copy) {
+        QApplication::clipboard()->setText(report);
+    }
 }
 
 } // namespace bravoge

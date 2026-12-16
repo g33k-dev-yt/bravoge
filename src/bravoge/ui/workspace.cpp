@@ -9,6 +9,10 @@
 #include "ui/easyscript_highlighter.h"
 #include "ui/inspector_panel.h"
 #include "ui/log_panel.h"
+
+#include "bravoge/project/file_watch.h"
+#include "bravoge/project/package.h"
+#include "ui/extras_editors.h"
 #include "ui/map_editor.h"
 #include "ui/pixel_icons.h"
 #include "ui/project_panel.h"
@@ -17,6 +21,10 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QFileDialog>
+#include <QCheckBox>
+#include <QDialog>
+#include <QSaveFile>
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
@@ -344,6 +352,27 @@ Workspace::Workspace(QWidget *parent) : QWidget(parent) {
     connect(m_mapEditor, &MapEditor::logMessage, this, logLine);
     connect(m_audioPanel, &AudioPanel::logMessage, this, logLine);
 
+    auto extrasEdited = [this] {
+        if (!m_project.isOpen() || m_loading) return;
+        if (!m_sceneMode) enterSceneMode(QStringLiteral("edited the Rooms / UI / 3D data"));
+        m_extras = Extras();
+        m_extras.rooms = m_roomsEditor->document();
+        m_extras.ui = m_uiEditor->document();
+        m_extras.world3d = m_threeDEditor->document();
+        m_extrasDirty = true;
+        if (m_editingCustom.isEmpty() && m_editingPreset.isEmpty()) syncEditorToContext();
+        if (!m_runtimeDiagnostics.isEmpty()) m_runtimeDiagnostics.clear();
+        if (m_phase != PreviewPhase::Idle) {
+            m_previewStale = true;
+            updatePreviewStatus();
+        }
+        refreshDirty();
+        runLint();
+    };
+    connect(m_roomsEditor, &RoomsEditor::edited, this, extrasEdited);
+    connect(m_uiEditor, &UiEditor::edited, this, extrasEdited);
+    connect(m_threeDEditor, &ThreeDEditor::edited, this, extrasEdited);
+
     connect(m_preview, &QProcess::started, this, &Workspace::onPreviewStarted);
     connect(m_preview, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             &Workspace::onPreviewFinished);
@@ -507,35 +536,25 @@ void Workspace::buildUi() {
         QStringLiteral("Import WAV files and see the play() id of every sound"));
     connect(m_audioTool, &QToolButton::clicked, this, [this] { selectTool(Tool::Audio); });
 
-    auto *plannedLabel = new QLabel(QStringLiteral("SOON"), rail);
-    plannedLabel->setProperty("role", "railTitle");
-    railLayout->addSpacing(10);
-    railLayout->addWidget(plannedLabel);
-    railLayout->addSpacing(2);
-
-    struct PlannedTool {
-        const char *name;
-        const char *stage;
-        PixelIcon icon;
-    };
-    const PlannedTool planned[] = {
-        {"Rooms", "later - multiple game screens", PixelIcon::Rooms},
-        {"UI", "later - menus and HUD", PixelIcon::Ui},
-        {"3D", "later - the first version is 2D", PixelIcon::ThreeD},
-    };
-    for (const PlannedTool &t : planned) {
-        auto *b = new QToolButton(rail);
-        b->setText(QString::fromUtf8(t.name));
-        b->setIcon(QIcon(pixelIconPixmap(t.icon, 2, true)));
-        b->setIconSize(QSize(24, 24));
-        b->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-        b->setProperty("role", "tool");
-        b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        b->setEnabled(false);
-        b->setToolTip(QStringLiteral("Planned - %1").arg(QString::fromUtf8(t.stage)));
-        b->setAccessibleDescription(QStringLiteral("Planned tool, not available yet"));
-        railLayout->addWidget(b);
-    }
+    m_roomsTool = makeTool(
+        QStringLiteral("Rooms"), QStringLiteral("roomsTool"), PixelIcon::Rooms,
+        QStringLiteral("Rooms tool: multiple screens, spawn points and exits (rooms.json)"),
+        QStringLiteral("Define rooms with their background, tile map, spawn point and exits "
+                       "to other rooms; the generated game switches rooms when the player "
+                       "reaches a doorway"));
+    connect(m_roomsTool, &QToolButton::clicked, this, [this] { selectTool(Tool::Rooms); });
+    m_uiTool = makeTool(
+        QStringLiteral("UI"), QStringLiteral("uiTool"), PixelIcon::Ui,
+        QStringLiteral("UI / HUD tool: labels, panels and bars on the 160x120 screen (ui.json)"),
+        QStringLiteral("Place HUD labels, panels and meters that the generated game draws on "
+                       "top of the scene"));
+    connect(m_uiTool, &QToolButton::clicked, this, [this] { selectTool(Tool::Ui); });
+    m_threeDTool = makeTool(
+        QStringLiteral("3D"), QStringLiteral("threeDTool"), PixelIcon::ThreeD,
+        QStringLiteral("3D tool: wireframe cubes, pyramids and octahedrons (world3d.json)"),
+        QStringLiteral("Place wireframe 3D meshes; the generated EasyScript projects and "
+                       "draws them with line() in the real Bravo runtime"));
+    connect(m_threeDTool, &QToolButton::clicked, this, [this] { selectTool(Tool::ThreeD); });
     railLayout->addStretch(1);
 
     bodyLayout->addWidget(rail);
@@ -681,9 +700,28 @@ void Workspace::buildUi() {
         dockHeader);
     dockNote->setProperty("muted", true);
     dockNote->setProperty("small", true);
+    auto *saveLogButton = new QPushButton(QStringLiteral("Save Log..."), dockHeader);
+    saveLogButton->setObjectName(QStringLiteral("saveLogButton"));
+    saveLogButton->setProperty("compact", true);
+    saveLogButton->setToolTip(QStringLiteral("Write the whole Log to a text file"));
+    connect(saveLogButton, &QPushButton::clicked, this, [this] {
+        if (!m_project.isOpen()) return;
+        const QString suggested = QDir(m_project.rootPath).filePath(QStringLiteral("bravoge.log"));
+        const QString path = QFileDialog::getSaveFileName(
+            this, QStringLiteral("Save Log"), suggested,
+            QStringLiteral("Log files (*.log *.txt);;All files (*)"));
+        if (path.isEmpty()) return;
+        QString error;
+        if (saveLogToFile(path, &error))
+            m_log->addInfo(QStringLiteral("Log saved to %1").arg(QDir::toNativeSeparators(path)));
+        else
+            m_log->addError(error);
+    });
     dockHeaderLayout->addWidget(dockTitle);
     dockHeaderLayout->addStretch(1);
     dockHeaderLayout->addWidget(dockNote);
+    dockHeaderLayout->addSpacing(8);
+    dockHeaderLayout->addWidget(saveLogButton);
     dockLayout->addWidget(dockHeader);
 
     m_log = new LogPanel(dock);
@@ -731,6 +769,12 @@ void Workspace::buildUi() {
     m_audioPanel = new AudioPanel(m_toolStack);
     m_audioPanel->setObjectName(QStringLiteral("audioPanelPage"));
     m_toolStack->addWidget(m_audioPanel);
+    m_roomsEditor = new RoomsEditor(m_toolStack);
+    m_toolStack->addWidget(m_roomsEditor);
+    m_uiEditor = new UiEditor(m_toolStack);
+    m_toolStack->addWidget(m_uiEditor);
+    m_threeDEditor = new ThreeDEditor(m_toolStack);
+    m_toolStack->addWidget(m_threeDEditor);
     m_toolStack->setCurrentIndex(0);
 
     centreSplit->addWidget(m_toolStack);
@@ -829,6 +873,23 @@ void Workspace::setProject(const Project &project) {
             !scriptError.isEmpty())
             m_log->addError(QStringLiteral("Scripts: ") + scriptError);
     }
+    m_extras = Extras();
+    m_extrasDirty = false;
+    if (extrasExist(project)) {
+        QString extrasError;
+        if (loadExtras(project, &m_extras, &extrasError)) {
+            if (m_extras.any() && !m_sceneMode) {
+                m_sceneMode = true;
+                QString scriptError;
+                if (!loadCustomScripts(project, &m_customScripts, &scriptError) &&
+                    !scriptError.isEmpty())
+                    m_log->addError(QStringLiteral("Scripts: ") + scriptError);
+            }
+        } else {
+            m_log->addError(QStringLiteral("Rooms / UI / 3D: ") + extrasError);
+            m_extras = Extras();
+        }
+    }
 
     loadScript(); // sets m_scriptDirty = false and lints the script
 
@@ -843,6 +904,13 @@ void Workspace::setProject(const Project &project) {
         !error.isEmpty())
         m_log->addError(QStringLiteral("Maps: ") + error);
     m_audioPanel->setProject(project);
+    m_roomsEditor->setMapIds(listMapFiles(project));
+    m_roomsEditor->setPalette(m_spriteEditor->palette().colors);
+    m_roomsEditor->setDocument(m_extras.rooms);
+    m_uiEditor->setPalette(m_spriteEditor->palette().colors);
+    m_uiEditor->setDocument(m_extras.ui);
+    m_threeDEditor->setPalette(m_spriteEditor->palette().colors);
+    m_threeDEditor->setDocument(m_extras.world3d);
     m_loading = false;
 
     m_projectPanel->setProjectOpen(true);
@@ -868,6 +936,7 @@ void Workspace::setProject(const Project &project) {
     // being opened has to survive until MainWindow has offered it to the user.
     refreshDirty();
     m_settingProject = false;
+    rememberFingerprint();
     updateRunButtons();
     updatePreviewStatus();
     emit dirtyChanged(m_dirty);
@@ -886,6 +955,9 @@ void Workspace::clearProject() {
     m_sceneMode = false;
     m_scene = Scene();
     m_customScripts.clear();
+    m_extras = Extras();
+    m_extrasDirty = false;
+    m_fingerprint.clear();
     m_selectedObjectId = 0;
     m_editingCustom.clear();
     m_editingPreset.clear();
@@ -893,6 +965,9 @@ void Workspace::clearProject() {
     m_loading = true;
     m_editor->setReadOnly(false);
     m_editor->clear();
+    m_roomsEditor->clear();
+    m_uiEditor->clear();
+    m_threeDEditor->clear();
     m_loading = false;
     m_scriptDirty = false;
     m_exportedOnce = false;
@@ -934,7 +1009,8 @@ void Workspace::updateSaveButton() {
 void Workspace::refreshDirty() {
     bool now = false;
     if (m_project.isOpen())
-        now = m_scriptDirty || m_sceneDirty || m_spriteEditor->isDirty() || m_mapEditor->isDirty();
+        now = m_scriptDirty || m_sceneDirty || m_extrasDirty || m_spriteEditor->isDirty() ||
+              m_mapEditor->isDirty();
     const bool changed = now != m_dirty;
     m_dirty = now;
     updateSaveButton();
@@ -968,8 +1044,13 @@ void Workspace::selectTool(Tool tool) {
         case Tool::Sprites: index = 2; break;
         case Tool::Map: index = 3; break;
         case Tool::Audio: index = 4; break;
+        case Tool::Rooms: index = 5; break;
+        case Tool::Ui: index = 6; break;
+        case Tool::ThreeD: index = 7; break;
         }
         m_toolStack->setCurrentIndex(index);
+        if (tool == Tool::Rooms && m_project.isOpen())
+            m_roomsEditor->setMapIds(listMapFiles(m_project));
     }
     updateToolButtons();
 }
@@ -980,6 +1061,9 @@ void Workspace::updateToolButtons() {
     if (m_spriteTool) m_spriteTool->setChecked(m_tool == Tool::Sprites);
     if (m_mapTool) m_mapTool->setChecked(m_tool == Tool::Map);
     if (m_audioTool) m_audioTool->setChecked(m_tool == Tool::Audio);
+    if (m_roomsTool) m_roomsTool->setChecked(m_tool == Tool::Rooms);
+    if (m_uiTool) m_uiTool->setChecked(m_tool == Tool::Ui);
+    if (m_threeDTool) m_threeDTool->setChecked(m_tool == Tool::ThreeD);
 }
 
 void Workspace::setExportStatus(const QString &text, const QString &toolTip, bool error,
@@ -1023,6 +1107,12 @@ bool Workspace::saveAssets(QString *error) {
         if (!saveCustomScripts(m_project, m_customScripts, &err))
             return fail(err.isEmpty() ? QStringLiteral("The scripts could not be saved.") : err);
     }
+    if (m_extrasDirty || extrasExist(m_project)) {
+        QString err;
+        if (!saveExtras(m_project, m_extras, &err))
+            return fail(err.isEmpty() ? QStringLiteral("The Rooms / UI / 3D files could not be saved.") : err);
+        m_extrasDirty = false;
+    }
     refreshDirty();
     return true;
 }
@@ -1050,6 +1140,12 @@ bool Workspace::autosaveNow() {
         state.hasScene = true;
         state.sceneJson = sceneJsonText(m_scene);
         state.scripts = m_customScripts;
+    }
+    if (m_extrasDirty || m_extras.any() || extrasExist(m_project)) {
+        state.hasExtras = true;
+        state.roomsJson = roomsJsonText(m_extras.rooms);
+        state.uiJson = uiJsonText(m_extras.ui);
+        state.world3dJson = world3dJsonText(m_extras.world3d);
     }
 
     const bool first = !recoveryExists(m_project);
@@ -1092,6 +1188,29 @@ void Workspace::applyRecoveryState(const RecoveryState &state) {
     m_selectedObjectId = 0;
     QStringList restored;
 
+    if (state.hasExtras) {
+        RoomsDoc rooms;
+        UiDoc ui;
+        World3D world;
+        QString perr;
+        if (parseRoomsJson(state.roomsJson, &rooms, &perr) &&
+            parseUiJson(state.uiJson, &ui, &perr) &&
+            parseWorld3dJson(state.world3dJson, &world, &perr)) {
+            m_extras.rooms = rooms;
+            m_extras.ui = ui;
+            m_extras.world3d = world;
+            m_extrasDirty = true;
+            m_loading = true;
+            m_roomsEditor->setDocument(m_extras.rooms);
+            m_uiEditor->setDocument(m_extras.ui);
+            m_threeDEditor->setDocument(m_extras.world3d);
+            m_loading = false;
+            restored << QStringLiteral("rooms.json") << QStringLiteral("ui.json")
+                     << QStringLiteral("world3d.json");
+        } else {
+            m_log->addError(QStringLiteral("Recovery: ") + perr);
+        }
+    }
     if (state.hasScene) {
         Scene restoredScene;
         QString perr;
@@ -1210,16 +1329,19 @@ bool Workspace::loadScript() {
 }
 
 QString Workspace::scriptText() const {
-    if (m_project.isOpen() && m_sceneMode) return generateMainScript(m_scene, m_customScripts);
+    if (m_project.isOpen() && m_sceneMode)
+        return generateMainScript(m_scene, m_customScripts, m_extras);
     return m_editor->toPlainText();
 }
 
 void Workspace::markSaved() {
     m_scriptDirty = false;
     m_sceneDirty = false;
+    m_extrasDirty = false;
     m_spriteEditor->markSaved();
     m_mapEditor->markSaved();
     if (m_autosaveTimer) m_autosaveTimer->stop();
+    rememberFingerprint();
     refreshDirty(); // removes the recovery copy once nothing is unsaved
     updateSaveButton();
 }
@@ -1247,7 +1369,7 @@ void Workspace::refreshProblems() {
 
 QString Workspace::currentSourceForLint() const {
     if (m_sceneMode && m_editingCustom.isEmpty() && m_editingPreset.isEmpty())
-        return generateMainScript(m_scene, m_customScripts);
+        return generateMainScript(m_scene, m_customScripts, m_extras);
     return m_editor->toPlainText();
 }
 
@@ -1257,7 +1379,26 @@ void Workspace::runLint() {
         m_log->setDiagnostics({});
         return;
     }
-    m_lintDiagnostics = lintEasyScript(currentSourceForLint());
+    const QString source = currentSourceForLint();
+    // Live lint is a convenience; a very large script would freeze typing if
+    // checked on every keystroke. The Bravo runtime stays the judge anyway.
+    constexpr int kLargeScriptChars = 200000;
+    if (source.size() > kLargeScriptChars) {
+        // Not "no issues": say plainly that the live check did not run.
+        Diagnostic note;
+        note.line = 1;
+        note.column = 1;
+        note.severity = Diagnostic::Warning;
+        note.message = QStringLiteral(
+            "Large file (%1 KB): live check paused; Run or Export checks it with the Bravo runtime")
+                           .arg(source.size() / 1024);
+        m_lintDiagnostics = {note};
+        refreshProblems();
+        m_lintSummary->setText(QStringLiteral("large file (%1 KB) - live check paused")
+                                   .arg(source.size() / 1024));
+        return;
+    }
+    m_lintDiagnostics = lintEasyScript(source);
     refreshProblems();
 }
 
@@ -1364,7 +1505,7 @@ void Workspace::syncEditorToContext() {
         text = cs ? cs->text : QString();
         readOnly = false;
     } else if (m_sceneMode) {
-        text = generateMainScript(m_scene, m_customScripts);
+        text = generateMainScript(m_scene, m_customScripts, m_extras);
         readOnly = true;
     } else {
         m_editor->setReadOnly(false);
@@ -1870,7 +2011,17 @@ bool Workspace::startPreview() {
     }
 
     QString searched;
-    const QString runtime = findBravoRuntime(&searched);
+    QString runtime;
+    if (!m_runtimeOverride.isEmpty()) {
+        if (QFileInfo::exists(m_runtimeOverride)) {
+            runtime = m_runtimeOverride;
+            searched = QStringLiteral("Settings runtime path: %1").arg(m_runtimeOverride);
+        } else {
+            searched = QStringLiteral("Settings runtime path (missing): %1").arg(m_runtimeOverride);
+        }
+    } else {
+        runtime = findBravoRuntime(&searched);
+    }
     m_previewSearched = searched;
     if (runtime.isEmpty()) {
         m_phase = PreviewPhase::Unavailable;
@@ -1914,7 +2065,8 @@ void Workspace::stopPreview() {
     // A console process or a stuck game may ignore terminate(); make sure Stop
     // always ends the preview.
     QTimer::singleShot(1000, this, [this] {
-        if (m_preview && m_preview->state() != QProcess::NotRunning && m_stopRequested)
+        if (m_preview && m_preview->state() != QProcess::NotRunning &&
+            m_stopRequested && m_phase == PreviewPhase::Stopping)
             m_preview->kill();
     });
     updatePreviewStatus();
@@ -2139,6 +2291,146 @@ void Workspace::handleStderrLine(const QString &line) {
 }
 
 void Workspace::handleStdoutLine(const QString &line) { m_log->addInfo(line); }
+
+// ------------------------------------------------------------- find / replace
+
+void Workspace::showFindReplace(bool replace) {
+    if (!m_project.isOpen()) return;
+    QDialog dialog(this);
+    dialog.setWindowTitle(replace ? QStringLiteral("Replace in Script")
+                                  : QStringLiteral("Find in Script"));
+    dialog.setObjectName(QStringLiteral("findReplaceDialog"));
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *findEdit = new QLineEdit(&dialog);
+    findEdit->setObjectName(QStringLiteral("findEdit"));
+    findEdit->setPlaceholderText(QStringLiteral("Find"));
+    findEdit->setAccessibleName(QStringLiteral("Find text"));
+    auto *replaceEdit = new QLineEdit(&dialog);
+    replaceEdit->setObjectName(QStringLiteral("replaceEdit"));
+    replaceEdit->setPlaceholderText(QStringLiteral("Replace with"));
+    replaceEdit->setAccessibleName(QStringLiteral("Replace with"));
+    replaceEdit->setVisible(replace);
+    auto *caseBox = new QCheckBox(QStringLiteral("Match case"), &dialog);
+    caseBox->setObjectName(QStringLiteral("findMatchCase"));
+    auto *status = new QLabel(&dialog);
+    status->setProperty("muted", true);
+    auto *buttons = new QHBoxLayout;
+    auto *findButton = new QPushButton(QStringLiteral("Find Next"), &dialog);
+    findButton->setObjectName(QStringLiteral("findNextButton"));
+    findButton->setDefault(true);
+    auto *replaceButton = new QPushButton(QStringLiteral("Replace All"), &dialog);
+    replaceButton->setObjectName(QStringLiteral("replaceAllButton"));
+    replaceButton->setVisible(replace);
+    auto *closeButton = new QPushButton(QStringLiteral("Close"), &dialog);
+    buttons->addWidget(findButton);
+    buttons->addWidget(replaceButton);
+    buttons->addStretch(1);
+    buttons->addWidget(closeButton);
+    layout->addWidget(findEdit);
+    layout->addWidget(replaceEdit);
+    layout->addWidget(caseBox);
+    layout->addWidget(status);
+    layout->addLayout(buttons);
+
+    auto doFind = [this, findEdit, caseBox, status] {
+        const QString needle = findEdit->text();
+        if (needle.isEmpty()) {
+            status->setText(QStringLiteral("Type something to find."));
+            return;
+        }
+        const bool found = findInEditor(needle, false, caseBox->isChecked());
+        status->setText(found ? QStringLiteral("Found \"%1\".").arg(needle)
+                              : QStringLiteral("\"%1\" was not found.").arg(needle));
+    };
+    connect(findButton, &QPushButton::clicked, &dialog, doFind);
+    connect(findEdit, &QLineEdit::returnPressed, &dialog, doFind);
+    connect(replaceButton, &QPushButton::clicked, &dialog, [this, findEdit, replaceEdit, caseBox, status] {
+        const QString needle = findEdit->text();
+        if (needle.isEmpty()) {
+            status->setText(QStringLiteral("Type something to find."));
+            return;
+        }
+        const int count = replaceAllInEditor(needle, replaceEdit->text(), caseBox->isChecked());
+        status->setText(count == 0
+                            ? QStringLiteral("Nothing to replace.")
+                            : QStringLiteral("Replaced %1 occurrence(s).").arg(count));
+    });
+    connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::accept);
+    dialog.exec();
+}
+
+bool Workspace::findInEditor(const QString &needle, bool backwards, bool matchCase) {
+    if (needle.isEmpty() || !m_editor) return false;
+    QTextDocument::FindFlags flags;
+    if (backwards) flags |= QTextDocument::FindBackward;
+    if (matchCase) flags |= QTextDocument::FindCaseSensitively;
+    QTextCursor cursor = m_editor->textCursor();
+    QTextCursor found = m_editor->document()->find(needle, cursor, flags);
+    if (found.isNull()) {
+        // Wrap around: start from the top (or bottom for a backward search).
+        QTextCursor edge(m_editor->document());
+        if (backwards) edge.movePosition(QTextCursor::End);
+        found = m_editor->document()->find(needle, edge, flags);
+    }
+    if (found.isNull()) return false;
+    m_editor->setTextCursor(found);
+    m_editor->ensureCursorVisible();
+    selectTool(Tool::Code);
+    return true;
+}
+
+int Workspace::replaceAllInEditor(const QString &needle, const QString &replacement,
+                                  bool matchCase) {
+    if (needle.isEmpty() || !m_editor || m_editor->isReadOnly()) return 0;
+    QTextCursor cursor = m_editor->textCursor();
+    cursor.beginEditBlock();
+    int count = 0;
+    const QTextDocument::FindFlags flags =
+        matchCase ? QTextDocument::FindCaseSensitively : QTextDocument::FindFlags();
+    QTextCursor found = m_editor->document()->find(needle, 0, flags);
+    while (!found.isNull()) {
+        found.insertText(replacement);
+        ++count;
+        const int pos = found.position();
+        found = m_editor->document()->find(needle, pos, flags);
+    }
+    cursor.endEditBlock();
+    return count;
+}
+
+// -------------------------------------------------------------------- log file
+
+QString Workspace::logText() const { return m_log ? m_log->fullLogText() : QString(); }
+
+bool Workspace::saveLogToFile(const QString &path, QString *error) {
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) {
+        if (error) *error = QStringLiteral("Cannot write the log to %1: %2")
+                                .arg(QDir::toNativeSeparators(path), f.errorString());
+        return false;
+    }
+    const QByteArray bytes = logText().toUtf8();
+    if (f.write(bytes) != bytes.size() || !f.commit()) {
+        if (error) *error = QStringLiteral("Cannot write the log to %1.").arg(QDir::toNativeSeparators(path));
+        return false;
+    }
+    return true;
+}
+
+// ------------------------------------------------------ external file changes
+
+void Workspace::rememberFingerprint() {
+    if (m_project.isOpen()) m_fingerprint = fingerprintProject(m_project);
+    else m_fingerprint.clear();
+}
+
+QStringList Workspace::checkExternalChanges() {
+    if (!m_project.isOpen()) return {};
+    const QMap<QString, QString> now = fingerprintProject(m_project);
+    const QStringList diff = diffFingerprints(m_fingerprint, now);
+    m_fingerprint = now;
+    return diff;
+}
 
 } // namespace bravoge
 

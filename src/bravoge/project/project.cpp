@@ -461,7 +461,8 @@ QStringList ProjectStore::existingProjectFiles(const QString &folder) {
     return found;
 }
 
-ProjectStore::Result ProjectStore::create(const QString &folder, const QString &name) {
+ProjectStore::Result ProjectStore::create(const QString &folder, const QString &name,
+                                          const QString &templateId) {
     QString reason;
     if (!Project::validateName(name, &reason)) return failure(reason);
     if (folder.trimmed().isEmpty()) return failure(QStringLiteral("No project folder was chosen."));
@@ -500,8 +501,14 @@ ProjectStore::Result ProjectStore::create(const QString &folder, const QString &
     project.formatVersion = Project::kFormatVersion;
 
     QString error;
-    for (const TemplateWriter::File &f : TemplateWriter::defaultTemplate(project.name,
-                                                                        project.slug)) {
+    const QString templateKey = templateId.isEmpty() ? QStringLiteral("starter") : templateId;
+    bool knownTemplate = false;
+    for (const TemplateWriter::TemplateInfo &info : TemplateWriter::templates())
+        if (info.id == templateKey) knownTemplate = true;
+    if (!knownTemplate)
+        return failure(QStringLiteral("Unknown game template \"%1\".").arg(templateKey));
+    for (const TemplateWriter::File &f :
+         TemplateWriter::templateFiles(templateKey, project.name, project.slug)) {
         const QString target = project.resolveInside(f.relativePath);
         if (target.isEmpty())
             return failure(QStringLiteral("The template contains a disallowed path %1.")

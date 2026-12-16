@@ -20,11 +20,26 @@ inline const QColor Panel() { return QColor(QStringLiteral("#222631")); }
 inline const QColor Raised() { return QColor(QStringLiteral("#2B3040")); }
 inline const QColor Text() { return QColor(QStringLiteral("#F1EBDD")); }
 inline const QColor Muted() { return QColor(QStringLiteral("#A7ADBA")); }
-inline const QColor Warm() { return QColor(QStringLiteral("#F2B66D")); }
-inline const QColor Lime() { return QColor(QStringLiteral("#B7F34C")); }
-inline const QColor Pink() { return QColor(QStringLiteral("#FF5C8D")); }
-inline const QColor Success() { return QColor(QStringLiteral("#83C995")); }
-inline const QColor Error() { return QColor(QStringLiteral("#E57A72")); }
+/// Colour-blind-safe mode swaps the red/green state colours for blue, yellow
+/// and orange hues. Off by default so the brand palette is unchanged.
+bool colourBlindSafe();
+void setColourBlindSafe(bool enabled);
+
+inline const QColor Warm() {
+    return colourBlindSafe() ? QColor(QStringLiteral("#F0E442")) : QColor(QStringLiteral("#F2B66D"));
+}
+inline const QColor Lime() {
+    return colourBlindSafe() ? QColor(QStringLiteral("#56B4E9")) : QColor(QStringLiteral("#B7F34C"));
+}
+inline const QColor Pink() {
+    return colourBlindSafe() ? QColor(QStringLiteral("#CC79A7")) : QColor(QStringLiteral("#FF5C8D"));
+}
+inline const QColor Success() {
+    return colourBlindSafe() ? QColor(QStringLiteral("#6FD3C7")) : QColor(QStringLiteral("#83C995"));
+}
+inline const QColor Error() {
+    return colourBlindSafe() ? QColor(QStringLiteral("#F5A623")) : QColor(QStringLiteral("#E57A72"));
+}
 
 /// Applies the palette and stylesheet to the whole application.
 void apply(QApplication &app);

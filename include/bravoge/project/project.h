@@ -95,7 +95,10 @@ public:
     ///
     /// Never overwrites: if any file the template needs already exists, creation
     /// fails and `details` names the files. `folder` must exist or be creatable.
-    static Result create(const QString &folder, const QString &name);
+    /// `templateId` picks one of TemplateWriter::templates(); empty means the
+    /// default starter template.
+    static Result create(const QString &folder, const QString &name,
+                         const QString &templateId = QString());
 
     static Result open(const QString &folder);
     static Result openManifest(const QString &manifestPath);

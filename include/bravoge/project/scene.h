@@ -8,6 +8,8 @@
 
 namespace bravoge {
 
+struct Extras;
+
 // ------------------------------------------------------------------- the scene
 
 /// One object placed on the 160x120 Bravo screen. Scripts are attached to it by
@@ -147,5 +149,10 @@ QString rewriteScriptForInstance(const QString &source, const QString &scriptPre
 /// update / draw hooks that dispatch to each instance. The result only uses
 /// features the real Bravo runtime supports (no includes, no closures).
 QString generateMainScript(const Scene &scene, const QVector<CustomScript> &custom);
+
+/// Same, with the Rooms / UI / 3D documents (rooms.json, ui.json,
+/// world3d.json) woven into the generated program.
+QString generateMainScript(const Scene &scene, const QVector<CustomScript> &custom,
+                           const Extras &extras);
 
 } // namespace bravoge
