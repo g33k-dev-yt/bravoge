@@ -116,8 +116,12 @@ ParsedRuntimeLine parseBravoStderrLine(const QString &line) {
     if (body.isEmpty()) return out;
     out.message = body;
 
-    // "blad wykonania w draw(): <file>:<line>:<col> - <message>"
+    // Two shapes are accepted:
+    //   0.1.1: "blad wykonania w draw(): <file>:<line>:<col> - <message>"
+    //   0.1.2: "<file>:<line>:<col> - blad wykonania w draw(): <message>"
     static const QRegularExpression callWrapper(
+        QStringLiteral("^blad wykonania w ([A-Za-z_][A-Za-z0-9_]*)\\(\\): (.*)$"));
+    static const QRegularExpression callInner(
         QStringLiteral("^blad wykonania w ([A-Za-z_][A-Za-z0-9_]*)\\(\\): (.*)$"));
     bool inFunction = false;
     QString functionName;
@@ -144,11 +148,21 @@ ParsedRuntimeLine parseBravoStderrLine(const QString &line) {
     const int columnNumber = match.captured(3).toInt();
     if (lineNumber <= 0) return out;
 
+    QString message = match.captured(4).trimmed();
+    if (!inFunction) {
+        const QRegularExpressionMatch inner = callInner.match(message);
+        if (inner.hasMatch()) {
+            inFunction = true;
+            functionName = inner.captured(1);
+            message = inner.captured(2);
+        }
+    }
+
     out.kind = inFunction ? ParsedRuntimeLine::RuntimeError : ParsedRuntimeLine::Located;
     out.line = lineNumber;
     out.column = columnNumber;
     out.functionName = functionName;
-    out.message = match.captured(4).trimmed();
+    out.message = message;
     return out;
 }
 

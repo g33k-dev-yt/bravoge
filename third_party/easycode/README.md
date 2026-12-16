@@ -5,7 +5,7 @@ and a **Moron Bytes Game Studio** product. It edits `.es` EasyScript files, high
 the language, formats documents and checks scripts with the **real Bravo runtime**
 (`bravo.exe`) instead of shipping a second interpreter.
 
-Current release: **0.1.0 Beta**.
+Current release: **0.1.1 Beta**.
 
 ![Easy-Code editing an EasyScript file](docs/screenshots/editor.png)
 
@@ -22,7 +22,9 @@ Current release: **0.1.0 Beta**.
   in the file (with a "Did you mean ...?" hint). Problems are underlined in the editor and
   listed in the **Problems** panel; clicking a row jumps to the line and column.
 - **Format Document (Ctrl+Shift+F)** - deterministic and idempotent: indentation, spacing,
-  operators, commas and blank lines are normalised; strings and comments are never changed.
+  operators, commas, semicolons and blank lines are normalised; strings and comments are
+  never changed. The rules match `bravo --format` (Bravo 0.1.2), including `;` attached
+  to the previous statement and followed by one space.
 - **Check (F7) and Run (F5)** - start `bravo --check` and `bravo --dev` on the current
   script. The **Output** panel shows the command, its real output and the exit code.
 - **Reference panel** - keywords, built-in functions, button names and a tiny starter
@@ -107,12 +109,12 @@ file. Diagnostics are printed as `<file>:<line>:<column>: <error|warning>: <mess
 
 ```bat
 cd Source
-tools\package_windows.bat 0.1.0
+tools\package_windows.bat 0.1.1
 ```
 
 This configures and builds Release, runs `windeployqt`, writes the portable folder
-`dist\EasyCode\`, zips it to `releases\EasyCode_Windows_0.1.0.zip` and, when NSIS is
-installed, builds `releases\EasyCode_Setup_0.1.0.exe`. The installer installs per user
+`dist\EasyCode\`, zips it to `releases\EasyCode_Windows_0.1.1.zip` and, when NSIS is
+installed, builds `releases\EasyCode_Setup_0.1.1.exe`. The installer installs per user
 into `%LOCALAPPDATA%\Programs\EasyCode` (no administrator prompt), adds Start Menu
 shortcuts and an optional desktop shortcut, and uninstalls without touching your scripts
 or settings. `dxcompiler.dll` / `dxil.dll` are removed from the portable folder because
@@ -147,10 +149,32 @@ against, the lint rules, formatter rules and settings keys.
 
 - Built and tested on Windows (MSVC, Qt 6.8.3); the test suite passes 5/5. No macOS or
   Linux build exists yet and none is claimed.
-- The 0.1.0 installer was tested silently: install into a temporary folder, the installed
-  `EasyCode.exe --version` reports 0.1.0, and the uninstaller removes the files, the Start
+- The 0.1.1 installer was tested silently: install into a temporary folder, the installed
+  `EasyCode.exe --version` prints `Easy-Code 0.1.1`, and the uninstaller removes the files, the Start
   Menu folder and the registry keys. The interactive wizard pages, an in-place upgrade and
   the optional desktop shortcut were not clicked through by hand.
+
+## What changed in 0.1.1 Beta
+
+- **Lint agrees with Bravo runtime 0.1.2**: the drift guard now reads the built-in table
+  from `easyScriptBuiltins()` (`kBuiltins`), where Bravo 0.1.2 moved the name list, so a
+  later runtime change still fails the test instead of silently matching nothing. The
+  linter's suggestion helper distinguishes "no diagnostic" from "diagnostic without a
+  hint"; unknown names with no close match stay a plain warning without a trailing dot.
+- **Formatter matches `bravo --format`**: semicolons stick to the previous statement and
+  are followed by one space (`df = rdf[k]; dr = rdr[k]`), so formatting a script in
+  Easy-Code or with `bravo --format --write` produces the same text. Bravo's four
+  `examples/` scripts are checked to be canonical.
+- **Bundled in BravoGE 0.3.2-beta**: the same Easy-Code 0.1.1 source and executable ship
+  with BravoGE (kept in sync by `tools\sync_easycode.bat`).
+
+## Verification
+
+- Test suite: 5/5 CTest targets pass (`test_lint`, `test_format`, `test_cli`,
+  `test_runtime`, `test_ui`) with `BRAVO_SOURCE_DIR` pointing at Bravo 0.1.2 sources.
+- Installer smoke test: silent install into a temporary folder, the installed
+  `EasyCode.exe --version` prints `Easy-Code 0.1.1`, and the silent uninstall removes the files, the
+  Start Menu folder and the uninstall registry keys.
 - The lint is deliberately conservative and does not parse or execute EasyScript; only
   the Bravo runtime decides whether a script runs. Unknown names are warnings because a
   function may be defined through other means the linter does not track.

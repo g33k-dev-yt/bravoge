@@ -210,14 +210,21 @@ QVector<Diagnostic> lintEasyScript(const QString &source) {
             if (before.endsWith(QStringLiteral("function"))) continue;
             if (known.contains(name)) continue;
 
+            // E3 (Bravo 0.1.2): same wording and same suggestion as the Bravo
+            // runtime's unknown-function error (src/bravo_core/vm.cpp +
+            // suggest.cpp), so the Problems panel and the game agree:
+            //   nieznana funkcja "paly". Czy chodzilo o "play"?
             Diagnostic d;
             d.line = ln + 1;
             d.column = start + 1;
             d.severity = Diagnostic::Warning;
-            d.message = QStringLiteral("Unknown function \"%1\".").arg(name);
             const QString guess = closestName(name, known);
-            if (!guess.isEmpty())
-                d.suggestion = QStringLiteral("Did you mean \"%1\"?").arg(guess);
+            if (guess.isEmpty()) {
+                d.message = QStringLiteral("nieznana funkcja \"%1\"").arg(name);
+            } else {
+                d.message = QStringLiteral("nieznana funkcja \"%1\".").arg(name);
+                d.suggestion = QStringLiteral("Czy chodzilo o \"%1\"?").arg(guess);
+            }
             out.append(d);
         }
     }

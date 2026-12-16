@@ -20,12 +20,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Moron Bytes Game Studio"
             VALUE "FileDescription", "Easy-Code - A Moron Bytes Game Studio Product"
-            VALUE "FileVersion", "0.1.0"
+            VALUE "FileVersion", "0.1.1"
             VALUE "InternalName", "EasyCode"
             VALUE "LegalCopyright", "Moron Bytes Game Studio"
             VALUE "OriginalFilename", "EasyCode.exe"
             VALUE "ProductName", "Easy-Code"
-            VALUE "ProductVersion", "0.1.0"
+            VALUE "ProductVersion", "0.1.1"
         END
     END
     BLOCK "VarFileInfo"

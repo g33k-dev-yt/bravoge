@@ -11,7 +11,7 @@ endif()
 
 if(EASYCODE_TOP_LEVEL)
     project(EasyCode
-        VERSION 0.1.0
+        VERSION 0.1.1
         DESCRIPTION "Easy-Code - A Moron Bytes Game Studio Product"
         LANGUAGES CXX)
 
@@ -44,7 +44,7 @@ if(EASYCODE_TOP_LEVEL)
 endif()
 
 if(NOT DEFINED EASYCODE_VERSION_STR)
-    set(EASYCODE_VERSION_STR "0.1.0")
+    set(EASYCODE_VERSION_STR "0.1.1")
 endif()
 
 add_subdirectory(src/easycode)

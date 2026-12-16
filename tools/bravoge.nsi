@@ -1,8 +1,8 @@
-; BravoGE - Windows installer (0.3.1)
+; BravoGE - Windows installer (0.3.2)
 ; BravoGE - A Moron Bytes Game Studio Product
 ;
 ; Build from Source\tools after package_windows.bat has filled dist\BravoGE:
-;   "C:\Program Files (x86)\NSIS\makensis.exe" /DBRAVOGE_VERSION=0.3.1 bravoge.nsi
+;   "C:\Program Files (x86)\NSIS\makensis.exe" /DBRAVOGE_VERSION=0.3.2 bravoge.nsi
 ;
 ; Installs per user into %LOCALAPPDATA%\Programs\BravoGE, so no administrator
 ; prompt is needed and user projects can live anywhere they like. All Qt
@@ -16,7 +16,7 @@ SetCompressor /SOLID lzma
 !include "LogicLib.nsh"
 
 !ifndef BRAVOGE_VERSION
-  !define BRAVOGE_VERSION "0.3.1"
+  !define BRAVOGE_VERSION "0.3.2"
 !endif
 !ifndef BRAVOGE_SRC
   !define BRAVOGE_SRC "..\dist\BravoGE"

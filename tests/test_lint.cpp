@@ -1,6 +1,11 @@
 #include <QtTest>
 
 #include "bravoge/project/easyscript_lint.h"
+
+#include <QDir>
+#include <QFile>
+#include <QRegularExpression>
+#include <QSet>
 #include "bravoge/project/template_writer.h"
 
 using namespace bravoge;
@@ -16,6 +21,9 @@ private slots:
     void unclosedStringIsReported();
     void nonAsciiIsReported();
     void unknownFunctionGetsSuggestion();
+    void unknownFunctionAgreesWithRuntimeWording();
+    void suggestionThresholdMatchesRuntime();
+    void tablesAgreeWithBravoRuntimeSource();
     void userFunctionIsNotFlagged();
     void commentIsIgnored();
 };
@@ -104,8 +112,126 @@ void TestLint::unknownFunctionGetsSuggestion() {
     QVERIFY(!d.isEmpty());
     QCOMPARE(d.first().severity, Diagnostic::Warning);
     QCOMPARE(d.first().line, 2);
-    QVERIFY(d.first().message.contains(QStringLiteral("cler")));
-    QVERIFY(d.first().suggestion.contains(QStringLiteral("clear")));
+    QCOMPARE(d.first().message, QStringLiteral("nieznana funkcja \"cler\"."));
+    QCOMPARE(d.first().suggestion, QStringLiteral("Czy chodzilo o \"clear\"?"));
+}
+
+// E3 (Bravo 0.1.2): the lint message is the runtime's unknown-function error
+// without the location prefix. A drift test keeps the wording pinned.
+void TestLint::unknownFunctionAgreesWithRuntimeWording() {
+    const QVector<Diagnostic> d = lintEasyScript(QStringLiteral(
+        "function draw() {\n"
+        "    paly(\"hit\")\n"
+        "}\n"));
+    QCOMPARE(d.size(), 1);
+    QCOMPARE(d.first().message, QStringLiteral("nieznana funkcja \"paly\"."));
+    QCOMPARE(d.first().suggestion, QStringLiteral("Czy chodzilo o \"play\"?"));
+
+    // No close name: no suggestion, no trailing dot.
+    const QVector<Diagnostic> far = lintEasyScript(QStringLiteral(
+        "function draw() {\n"
+        "    zzqqxx(0)\n"
+        "}\n"));
+    QCOMPARE(far.size(), 1);
+    QCOMPARE(far.first().message, QStringLiteral("nieznana funkcja \"zzqqxx\""));
+    QVERIFY(far.first().suggestion.isEmpty());
+}
+
+// The runtime suggests names at edit distance <= 2 only (suggest.h). Keep the
+// linter on the same threshold and tie-break.
+void TestLint::suggestionThresholdMatchesRuntime() {
+    auto guessFor = [](const QString &call) {
+        const QVector<Diagnostic> d = lintEasyScript(QStringLiteral("function draw() {\n    ") +
+                                                     call + QStringLiteral("(0)\n}\n"));
+        if (d.isEmpty() || d.first().suggestion.isEmpty()) return QStringLiteral("<none>");
+        return d.first().suggestion;
+    };
+    // Distance 2 from clear ("clor" -> clear: c-l-o-r vs c-l-e-a-r = 2 edits).
+    QCOMPARE(guessFor(QStringLiteral("clor")), QStringLiteral("Czy chodzilo o \"clear\"?"));
+    // Distance 3 from every builtin: no suggestion.
+    QCOMPARE(guessFor(QStringLiteral("qqqqqq")), QStringLiteral("<none>"));
+    QCOMPARE(guessFor(QStringLiteral("paly")), QStringLiteral("Czy chodzilo o \"play\"?"));
+
+    // Pin the runtime threshold value in suggest.h (drift guard).
+    const QString source = [] {
+        const QString env = qEnvironmentVariable("BRAVO_SOURCE_DIR").trimmed();
+        if (!env.isEmpty()) return env;
+        const QDir appDir(QCoreApplication::applicationDirPath());
+        for (const QString &relative : {QStringLiteral("../../../../Bravo/Source"),
+                                        QStringLiteral("../../../Bravo/Source"),
+                                        QStringLiteral("../../Bravo/Source")}) {
+            const QString sibling = appDir.filePath(relative);
+            if (QFile::exists(QDir(sibling).filePath(QStringLiteral("src/bravo_core/suggest.h"))))
+                return QDir(sibling).absolutePath();
+        }
+        return QString();
+    }();
+    if (!source.isEmpty()) {
+        QFile f(QDir(source).filePath(QStringLiteral("src/bravo_core/suggest.h")));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QString header = QString::fromUtf8(f.readAll());
+        QVERIFY(header.contains(QStringLiteral("kSuggestionMaxDistance = 2")));
+    }
+}
+
+QString readBravoFile(const QString &source, const QString &relative) {
+    QFile f(QDir(source).filePath(relative));
+    if (!f.open(QIODevice::ReadOnly)) return QString();
+    return QString::fromUtf8(f.readAll());
+}
+
+// Drift guard: the keyword and built-in lists copied here must match the Bravo
+// runtime sources. Skipped when the sibling Bravo checkout is not there (the
+// packaged repo stands alone).
+void TestLint::tablesAgreeWithBravoRuntimeSource() {
+    const QString source = [] {
+        const QString env = qEnvironmentVariable("BRAVO_SOURCE_DIR").trimmed();
+        if (!env.isEmpty()) return env;
+        const QDir appDir(QCoreApplication::applicationDirPath());
+        for (const QString &relative : {QStringLiteral("../../../../Bravo/Source"),
+                                        QStringLiteral("../../../Bravo/Source"),
+                                        QStringLiteral("../../Bravo/Source")}) {
+            const QString sibling = appDir.filePath(relative);
+            if (QFile::exists(QDir(sibling).filePath(QStringLiteral("src/bravo_core/lexer.cpp"))))
+                return QDir(sibling).absolutePath();
+        }
+        return QString();
+    }();
+    if (source.isEmpty())
+        QSKIP("Set BRAVO_SOURCE_DIR to the Bravo Source folder to compare against the runtime");
+
+    const QString lexer = readBravoFile(source, QStringLiteral("src/bravo_core/lexer.cpp"));
+    const QString api = readBravoFile(source, QStringLiteral("src/bravo_core/game_api.cpp"));
+    QVERIFY2(!lexer.isEmpty() && !api.isEmpty(), "Bravo runtime sources were not readable");
+
+    // Keywords: the rows of easyScriptKeywords().
+    const int kwFn = lexer.indexOf(QStringLiteral("easyScriptKeywords"));
+    const int kwOpen = lexer.indexOf(QStringLiteral("kw = {"), kwFn);
+    const int kwEnd = lexer.indexOf(QStringLiteral("};"), kwOpen);
+    QVERIFY(kwFn >= 0 && kwOpen > kwFn && kwEnd > kwOpen);
+    QSet<QString> runtimeKeywords;
+    {
+        const QRegularExpression re(QStringLiteral("\\{\"([a-z_]+)\""));
+        auto it = re.globalMatch(lexer.mid(kwOpen, kwEnd - kwOpen));
+        while (it.hasNext()) runtimeKeywords.insert(it.next().captured(1));
+    }
+    QSet<QString> lintKeywords;
+    for (const QString &k : easyScriptKeywords()) lintKeywords.insert(k);
+    QCOMPARE(lintKeywords, runtimeKeywords);
+
+    // Built-ins: the first string of each row of kBuiltins = { ... }.
+    const int bOpen = api.indexOf(QStringLiteral("kBuiltins = {"));
+    const int bEnd = api.indexOf(QStringLiteral("};"), bOpen);
+    QVERIFY(bOpen >= 0 && bEnd > bOpen);
+    QSet<QString> runtimeBuiltins;
+    {
+        const QRegularExpression re(QStringLiteral("\\{\"([a-z_]+)\""));
+        auto it = re.globalMatch(api.mid(bOpen, bEnd - bOpen));
+        while (it.hasNext()) runtimeBuiltins.insert(it.next().captured(1));
+    }
+    QSet<QString> lintBuiltins;
+    for (const QString &b : easyScriptBuiltins()) lintBuiltins.insert(b);
+    QCOMPARE(lintBuiltins, runtimeBuiltins);
 }
 
 void TestLint::userFunctionIsNotFlagged() {

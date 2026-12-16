@@ -207,7 +207,7 @@ void StartScreen::buildUi() {
     box->addSpacing(12);
 
     auto *footer = new QLabel(
-        QStringLiteral("Beta 0.3.1: place objects on the 160x120 scene at 4x (640x480), drag "
+        QStringLiteral("Beta 0.3.2: place objects on the 160x120 scene at 4x (640x480), drag "
                        "scripts onto them and BravoGE generates src/main.es; edit Rooms, UI / HUD "
                        "and 3D wireframes; write code with Find (Ctrl+F) and Replace (Ctrl+H); "
                        "draw sprites and the 16-colour palette; paint tile maps; import WAV sounds; "

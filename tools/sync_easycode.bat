@@ -21,7 +21,7 @@ mkdir "%DST%\docs"
 
 copy /y "%SRC%\CMakeLists.txt" "%DST%\CMakeLists.txt" >nul
 copy /y "%SRC%\README.md" "%DST%\README.md" >nul
-copy /y "%SRC%\RELEASE_NOTES_v0.1.0-beta.md" "%DST%\RELEASE_NOTES_v0.1.0-beta.md" >nul
+copy /y "%SRC%\RELEASE_NOTES_*.md" "%DST%\" >nul
 copy /y "%SRC%\docs\reference.md" "%DST%\docs\reference.md" >nul
 xcopy /e /i /q /y "%SRC%\src" "%DST%\src" >nul
 xcopy /e /i /q /y "%SRC%\assets" "%DST%\assets" >nul

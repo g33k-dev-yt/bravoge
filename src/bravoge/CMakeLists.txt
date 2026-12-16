@@ -34,7 +34,7 @@ target_include_directories(bravoge_core PUBLIC
 
 target_link_libraries(bravoge_core PUBLIC Qt6::Core Qt6::Gui Qt6::Widgets Qt6::ZlibPrivate)
 
-# Version 0.3.1-beta: bundles Easy-Code 0.1.0 (EasyCode.exe, built from
+# Version 0.3.2-beta: bundles Easy-Code 0.1.1 (EasyCode.exe, built from
 # third_party/easycode) next to BravoGE.exe and updates the About and start
 # screens; the room/view/editor work below is unchanged from 0.3.0.
 #

@@ -162,10 +162,10 @@ QString joinTokens(const QVector<Tok> &toks) {
 
             bool space = true;
 
-            // Closing brackets and commas stick to what came before them.
+            // Closing brackets, commas and semicolons stick to what came before them.
             if (cur.kind == TokKind::Punct &&
                 (cur.text == QLatin1String(")") || cur.text == QLatin1String("]") ||
-                 cur.text == QLatin1String(",")))
+                 cur.text == QLatin1String(",") || cur.text == QLatin1String(";")))
                 space = false;
 
             // Opening brackets: calls stay "name(", keywords get "if (".
@@ -199,6 +199,7 @@ QString joinTokens(const QVector<Tok> &toks) {
                           (prev.text == QLatin1String("(") || prev.text == QLatin1String("[")));
             if (prevUnary) space = false;
 
+            if (prev.kind == TokKind::Punct && prev.text == QLatin1String(";")) space = true;
             if (space) out += QLatin1Char(' ');
         }
         out += cur.text;

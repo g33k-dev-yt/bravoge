@@ -13,7 +13,7 @@ add_library(easycode_core STATIC
 target_include_directories(easycode_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(easycode_core PUBLIC Qt6::Core)
 
-# Version 0.1.0-beta: standalone EasyScript editor. Live lint uses the same
+# Version 0.1.1-beta: standalone EasyScript editor. Live lint uses the same
 # rules as BravoGE, Format Document is deterministic and idempotent, and
 # Check (F7) / Run (F5) start the real Bravo runtime (bravo.exe) instead of
 # growing a second interpreter.

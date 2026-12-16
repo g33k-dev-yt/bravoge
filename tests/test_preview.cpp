@@ -40,6 +40,7 @@ private slots:
     void missingRuntimeListsWhereItLooked();
     void parsesSyntaxErrorWithWindowsPath();
     void parsesRuntimeErrorWithFunctionName();
+    void parsesLocationFirstRuntimeError();
     void parsesDashesAndPathsWithHyphens();
     void otherLinesStayInfo();
 };
@@ -188,6 +189,23 @@ void TestPreview::parsesRuntimeErrorWithFunctionName() {
     QCOMPARE(parsed.column, 5);
     QCOMPARE(parsed.functionName, QStringLiteral("draw"));
     QCOMPARE(parsed.message, QStringLiteral("nieznana funkcja \"paly\""));
+}
+
+void TestPreview::parsesLocationFirstRuntimeError() {
+    // E2/E3 (Bravo 0.1.2): the runtime puts the location first and the frame
+    // callback name inside the message, with the same suggestion text as the
+    // Problems panel.
+    const QString line =
+        QStringLiteral("Bravo: C:\\Games\\space game\\src\\main.es:12:5 "
+                       "\u2014 blad wykonania w draw(): nieznana funkcja \"paly\". "
+                       "Czy chodzilo o \"play\"?");
+    const ParsedRuntimeLine parsed = parseBravoStderrLine(line);
+    QCOMPARE(static_cast<int>(parsed.kind), static_cast<int>(ParsedRuntimeLine::RuntimeError));
+    QCOMPARE(parsed.line, 12);
+    QCOMPARE(parsed.column, 5);
+    QCOMPARE(parsed.functionName, QStringLiteral("draw"));
+    QCOMPARE(parsed.message,
+             QStringLiteral("nieznana funkcja \"paly\". Czy chodzilo o \"play\"?"));
 }
 
 void TestPreview::parsesDashesAndPathsWithHyphens() {
