@@ -7,7 +7,8 @@
 A desktop project manager and editor for games made for the **Bravo** virtual
 console: C++17, CMake and Qt 6 Widgets, built for Windows first.
 
-This is **version 0.3.0 beta** (Stages 1-8 plus the G1-G14 sidequests). It
+This is **version 0.3.1 beta** (Stages 1-8, the G1-G14 sidequests and bundled
+Easy-Code 0.1.0). It
 creates, opens and saves BravoGE projects in a Unity + PICO-8 style workspace:
 a **Scene view** of the 160x120 screen at exactly 4x (640x480, the R36S
 screen), objects you drag around, a script shelf you drag onto objects, an
@@ -30,9 +31,32 @@ colour-blind-safe palette), a contrast report, Save Log to file, New Game
 templates, external file-change detection, a crash-report dialog, window-state
 memory and a `--validate` / `--version` / `--help` command line.
 
+0.3.1 bundles **Easy-Code 0.1.0**, the standalone EasyScript editor from its
+own repository ([g33k-dev-yt/easy-code](https://github.com/g33k-dev-yt/easy-code)).
+Every BravoGE package now ships `EasyCode.exe` next to `BravoGE.exe`: a full
+editor with live lint, Format Document and Check / Run through the real Bravo
+runtime. The Easy-Code source snapshot lives in `third_party/easycode/` and is
+built as part of this project; `tools\sync_easycode.bat` copies a newer checkout
+from the sibling `..\..\EasyCode\Source` folder. BravoGE itself does not call
+into Easy-Code - it is a separate program that travels in the same folder.
+
 ![BravoGE start screen](docs/screenshots/start.png)
 
-## What works in 0.3.0 beta
+## What works in 0.3.1 beta
+
+### Bundled Easy-Code (0.3.1 beta)
+
+- `EasyCode.exe` sits next to `BravoGE.exe` in the portable folder, the
+  installer folder (`%LOCALAPPDATA%\Programs\BravoGE`) and the Start Menu
+  folder, sharing the same Qt libraries and `assets\easycode` branding.
+- It edits `.es` files with EasyScript syntax colouring, live lint shared with
+  BravoGE, **Format Document** (`Ctrl+Shift+F`), Find / Replace and
+  **Check (F7) / Run (F5)** through `bravo.exe`. When no runtime is found it
+  lists every location it tried.
+- Its own tests are not part of BravoGE's `ctest`; they live with the Easy-Code
+  repository and run there (`tools\build_msvc.bat` in that checkout).
+- The About dialog and start screen mention the bundled editor; the uninstaller
+  removes `EasyCode.exe` together with BravoGE.
 
 ### Workspace and scene mode
 
@@ -483,16 +507,17 @@ starting BravoGE.
 Source\tools\package_windows.bat
 ```
 
-It builds in Release mode into `build-release/`, copies the exe and `assets/`
+It builds in Release mode into `build-release/`, copies `BravoGE.exe`,
+`EasyCode.exe` (bundled Easy-Code 0.1.0) and `assets/`
 into `dist/BravoGE/`, runs `windeployqt` so the folder needs no Qt install, and
-zips everything into `releases/BravoGE_Windows_0.3.0.zip`. When NSIS is
+zips everything into `releases/BravoGE_Windows_0.3.1.zip`. When NSIS is
 installed (`%ProgramFiles(x86)%\NSIS\makensis.exe`) the same run also builds the
-Windows installer `releases/BravoGE_Setup_0.3.0.exe` from `tools/bravoge.nsi`.
+Windows installer `releases/BravoGE_Setup_0.3.1.exe` from `tools/bravoge.nsi`.
 Pass a tag as the first argument to name packages for a different version.
 `dist/` and `releases/` are not committed: both files are attached to the
 GitHub release at <https://github.com/g33k-dev-yt/bravoge/releases>.
 
-- **Installer (recommended)**: run `BravoGE_Setup_0.3.0.exe`. It installs
+- **Installer (recommended)**: run `BravoGE_Setup_0.3.1.exe`. It installs
   BravoGE with its Qt libraries into `%LOCALAPPDATA%\Programs\BravoGE` (no
   administrator prompt), adds a Start Menu shortcut and an optional desktop
   shortcut, and registers an uninstaller in *Apps & features*. Upgrading
@@ -507,8 +532,9 @@ GitHub release at <https://github.com/g33k-dev-yt/bravoge/releases>.
   window, or copying only the exe somewhere else, fails with *Qt6Widgets.dll
   was not found* because the Qt libraries sit next to the exe.
 - If Windows complains about a missing MSVC runtime, run the bundled
-  `vc_redist.x64.exe` once. Neither package bundles `bravo.exe`: install Bravo
-  (0.1.0 or newer for development mode) or set `BRAVO_RUNTIME`.
+  `vc_redist.x64.exe` once. Neither package bundles `bravo.exe` - neither for
+  BravoGE nor for the bundled `EasyCode.exe`: install Bravo (0.1.0 or newer for
+  development mode) or set `BRAVO_RUNTIME`.
 
 ## Tests
 
@@ -667,6 +693,7 @@ dialog.
 | 7 | Unity + PICO-8 workspace, 4x Scene view, objects, script shelf, Inspector, console, generated `src/main.es` | **done - 0.2.1 beta** |
 | 8 | Real Rooms, UI and 3D editors (`rooms.json`, `ui.json`, `world3d.json`) compiled into `src/main.es` | **done - 0.3.0 beta** |
 | - | Sidequests G1-G14: Find/Replace, Shortcuts (F1), Settings, contrast report, colour-blind palette, Save Log, New Game templates, keyboard-only, window state, external changes, large-file guard, crash report, preview stop, Problems keyboard use, `--validate` CLI | **done - 0.3.0 beta** |
+| - | Bundle Easy-Code 0.1.0 (`EasyCode.exe`, `third_party/easycode/`, sync script, installer/uninstaller and README updates) | **done - 0.3.1 beta** |
 
 ---
 

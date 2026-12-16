@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(BravoGE
-    VERSION 0.3.0
+    VERSION 0.3.1
     DESCRIPTION "BravoGE - A Moron Bytes Game Studio Product"
     LANGUAGES CXX)
 
@@ -31,6 +31,13 @@ if(WIN32)
 endif()
 
 add_subdirectory(src/bravoge)
+
+# Easy-Code (EasyScript editor) is developed in its own repository,
+# g33k-dev-yt/easy-code, and a copy of its source is bundled here so every
+# BravoGE package ships EasyCode.exe next to BravoGE.exe. The copy is kept in
+# sync by tools\sync_easycode.bat; EasyCode.exe is a standalone product and
+# BravoGE itself does not call into it.
+add_subdirectory(third_party/easycode)
 
 option(BRAVOGE_BUILD_TESTS "Build the BravoGE test suite" ON)
 if(BRAVOGE_BUILD_TESTS)

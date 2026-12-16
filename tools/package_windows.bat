@@ -6,12 +6,12 @@ rem
 rem Needs: MSVC (vcvars64.bat), CMake, Ninja, Qt 6 (QT_DIR) and Python 3 (for
 rem the zip step). NSIS at "%ProgramFiles(x86)%\NSIS\makensis.exe" is optional.
 rem Run from the folder that contains the Source folder, or pass the output
-rem version as the first argument (default: 0.3.0).
+rem version as the first argument (default: 0.3.1).
 setlocal
 
 set "ROOT=%~dp0.."
 set "TAG=%~1"
-if not defined TAG set "TAG=0.3.0"
+if not defined TAG set "TAG=0.3.1"
 
 set "VCVARS="
 for %%V in ("C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
@@ -37,6 +37,11 @@ if errorlevel 1 exit /b 1
 if exist "%ROOT%\dist\BravoGE" rmdir /s /q "%ROOT%\dist\BravoGE"
 mkdir "%ROOT%\dist\BravoGE"
 copy /y "%ROOT%\build-release\src\bravoge\BravoGE.exe" "%ROOT%\dist\BravoGE\BravoGE.exe" >nul
+if errorlevel 1 exit /b 1
+rem Easy-Code (its own repository, bundled from third_party\easycode) is a
+rem standalone editor shipped next to BravoGE.exe. It shares the same Qt
+rem libraries and assets folder, so no second windeployqt run is needed.
+copy /y "%ROOT%\build-release\third_party\easycode\src\easycode\EasyCode.exe" "%ROOT%\dist\BravoGE\EasyCode.exe" >nul
 if errorlevel 1 exit /b 1
 xcopy /e /i /q /y "%ROOT%\assets" "%ROOT%\dist\BravoGE\assets" >nul
 if errorlevel 1 exit /b 1

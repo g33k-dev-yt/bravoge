@@ -207,12 +207,14 @@ void StartScreen::buildUi() {
     box->addSpacing(12);
 
     auto *footer = new QLabel(
-        QStringLiteral("Beta 0.3.0: place objects on the 160x120 scene at 4x (640x480), drag "
+        QStringLiteral("Beta 0.3.1: place objects on the 160x120 scene at 4x (640x480), drag "
                        "scripts onto them and BravoGE generates src/main.es; edit Rooms, UI / HUD "
                        "and 3D wireframes; write code with Find (Ctrl+F) and Replace (Ctrl+H); "
                        "draw sprites and the 16-colour palette; paint tile maps; import WAV sounds; "
                        "run the game (F5) in the real Bravo runtime; export a checked .brv package "
-                       "(Ctrl+E) that standalone Bravo opens. F1 lists every shortcut."),
+                       "(Ctrl+E) that standalone Bravo opens. EasyCode.exe (Easy-Code, the "
+                       "standalone EasyScript editor) ships next to BravoGE.exe. F1 lists every "
+                       "shortcut."),
         column);
     footer->setProperty("muted", true);
     footer->setWordWrap(true);
