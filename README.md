@@ -51,6 +51,20 @@ sources.
 
 ![BravoGE start screen](docs/screenshots/start.png)
 
+## Editor shell (UI preview)
+
+`editor-ui/` is a standalone Electron + React + Tailwind CSS replica of the
+Unity 6 dark editor layout, prepared as the new look for BravoGE: frameless
+title bar and menus, Play Mode toolbar, Hierarchy, Scene / Game viewport with a
+canvas grid and XYZ gizmo, Project / Console dock, an Inspector with draggable
+X / Y / Z scrubbers, drag-resizable splitters, detachable floating panels and a
+command palette. It runs from Node.js (`cd editor-ui`, `npm install`,
+`npm start`) and is independent of the Qt application described below. It is a
+UI shell only: the scene, Hierarchy, Inspector and Console currently use sample
+data and are not yet connected to the BravoGE project format or the Bravo
+runtime. See [`editor-ui/README.md`](editor-ui/README.md) for controls,
+shortcuts, screenshots and known limitations.
+
 ## What works in 0.3.2 beta
 
 ### Bundled Easy-Code (0.3.2 beta)
